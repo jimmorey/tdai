@@ -77,7 +77,8 @@ set.toSpecs(); // export encodings for serialization
 
 | Method | Description |
 |---|---|
-| `add(spec)` / `addMany(specs)` | expand encoding, index, and store; throws `InvalidPolygonError` for `n < 3`, non-integer `n`, `a === b`, or non-finite coordinates |
+| `add(spec, attrs?)` / `addMany(specs)` | expand encoding, index, and store; optional initial `{ direction, colour }`; throws `InvalidPolygonError` for `n < 3`, non-integer `n`, `a === b`, or non-finite coordinates |
+| `addPolygon(poly)` | attach an externally created polygon (e.g. from `RegularPolygon.create`) under a fresh id, preserving its attributes |
 | `remove(id)` / `has(id)` / `get(id)` / `clear()` | lifecycle |
 | `size` / `list()` / iteration | access |
 | `overlapsAny(spec)` | fast "does this new polygon hit anything?" |
@@ -88,6 +89,47 @@ set.toSpecs(); // export encodings for serialization
 **`EuclideanGeometry`** — helpers beyond the `Geometry` interface:
 `circumcenter`, `circumradius`, `inradius`, `edgeLength`, `area`,
 `perimeter`, `containsPoint` (strict interior), `validate`.
+
+## Polygon attributes: `direction` and `colour`
+
+Each `RegularPolygon` carries two mutable integer indices:
+
+- **`direction`** — the *active edge*. `0` is the encoding edge
+  (`vertices[0] -> vertices[1]`); `+1` steps to the next clockwise edge, and
+  the index wraps modulo `n` (so `n` is equivalent to `0`).
+  `right()` / `left()` step it by ±1; `edge()` returns the active
+  directed edge `[from, to]`.
+- **`colour`** — an index into the static 10-entry palette `TD_COLOURS`
+  (`{ r, g, b }` 8-bit). It wraps modulo 10: `changeColour(i)` sets it,
+  `upColour()` / `downColour()` step ±1 with wrap.
+
+**`RegularPolygon.create(rp, ns)`** builds a new polygon of `ns` sides on
+`rp`'s active edge, traversed **in reverse** — so the new polygon grows
+outward across that edge — carrying the same `colour`, starting at
+`direction` 0, with `id === UNATTACHED_ID` (-1). Store it with
+`PolygonSet.addPolygon()`:
+
+```ts
+import { RegularPolygon, PolygonSet, EuclideanGeometry } from "tdai";
+
+const set = new PolygonSet(new EuclideanGeometry());
+const base = set.add({ a: { x: 0, y: 1 }, b: { x: 1, y: 1 }, n: 4 }, { colour: 1 });
+
+// Grow a strip of squares upward: create() uses the ACTIVE edge, and the
+// created square's edge 0 is the shared one, so step to the opposite edge.
+let prev = base;
+for (let k = 0; k < 4; k++) {
+  prev = set.addPolygon(RegularPolygon.create(prev, 4));
+  prev.direction = 2; // opposite edge -> the strip keeps growing outward
+}
+
+prev.right();          // step active edge clockwise
+prev.upColour();       // colour index +1, wrapping at 10
+prev.changeColour(7);  // set directly (wraps mod 10)
+```
+
+Since outward-grown polygons only *touch* their parent, the strip above has
+zero overlapping pairs — `set.allOverlappingPairs()` returns `[]`.
 
 ### How queries stay fast
 

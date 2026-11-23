@@ -1,7 +1,7 @@
 import RBush from "rbush";
 import { BBox, Geometry, SpatialIndex, Vec2 } from "./types.js";
 import { PolySpec } from "./types.js";
-import { RegularPolygon } from "./polygon.js";
+import { RegularPolygon, type PolygonAttrs } from "./polygon.js";
 
 /** An indexed entry: a polygon's bbox plus a reference to the polygon. */
 export interface IndexItem<P = Vec2> extends BBox {
@@ -84,11 +84,31 @@ export class PolygonSet<P = Vec2> {
 
   /**
    * Add a polygon from its compact encoding (directed edge a -> b,
-   * clockwise, plus side count n). Returns the created polygon.
+   * clockwise, plus side count n) and optional initial direction/colour
+   * attributes. Returns the created polygon.
    * Throws InvalidPolygonError for degenerate specs.
    */
-  add(spec: PolySpec<P>): RegularPolygon<P> {
-    const polygon = new RegularPolygon<P>(this.nextId++, spec, this.geometry);
+  add(spec: PolySpec<P>, attrs: PolygonAttrs = {}): RegularPolygon<P> {
+    const polygon = new RegularPolygon<P>(this.nextId++, spec, this.geometry, attrs);
+    this.register(polygon);
+    return polygon;
+  }
+
+  /**
+   * Attach an externally created polygon (e.g. from RegularPolygon.create,
+   * whose id is UNATTACHED_ID): it is copied with a fresh id, keeping its
+   * spec, direction, and colour, then indexed. Returns the stored copy.
+   */
+  addPolygon(poly: RegularPolygon<P>): RegularPolygon<P> {
+    const attached = new RegularPolygon<P>(this.nextId++, poly.spec, this.geometry, {
+      direction: poly.direction,
+      colour: poly.colour,
+    });
+    this.register(attached);
+    return attached;
+  }
+
+  private register(polygon: RegularPolygon<P>): void {
     const item: IndexItem<P> = {
       minX: polygon.bbox.minX,
       minY: polygon.bbox.minY,
@@ -98,7 +118,6 @@ export class PolygonSet<P = Vec2> {
     };
     this.items.set(polygon.id, item);
     this.index.insert(item);
-    return polygon;
   }
 
   addMany(specs: PolySpec<P>[]): RegularPolygon<P>[] {
