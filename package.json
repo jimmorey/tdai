@@ -1,0 +1,43 @@
+{
+  "name": "tdai",
+  "version": "0.1.0",
+  "description": "Store and query sets of regular polygons with pluggable geometries (Euclidean, spherical, hyperbolic, quotient spaces)",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ./node_modules/typescript/bin/tsc -p .",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "node --test dist/test/*.test.js"
+  },
+  "keywords": [
+    "geometry",
+    "regular-polygon",
+    "spatial-index",
+    "r-tree",
+    "hyperbolic",
+    "spherical"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "rbush": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/rbush": "^4.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,192 @@
+import RBush from "rbush";
+import { BBox, Geometry, SpatialIndex, Vec2 } from "./types.js";
+import { PolySpec } from "./types.js";
+import { RegularPolygon } from "./polygon.js";
+
+/** An indexed entry: a polygon's bbox plus a reference to the polygon. */
+export interface IndexItem<P = Vec2> extends BBox {
+  polygon: RegularPolygon<P>;
+}
+
+/**
+ * Default spatial index: an R-tree backed by rbush.
+ * Items carry their bbox fields inline so rbush can index them directly.
+ */
+export class RTreeIndex<P = Vec2> implements SpatialIndex<IndexItem<P>> {
+  private readonly tree: RBush<IndexItem<P>>;
+
+  constructor(maxEntries = 9) {
+    this.tree = new RBush<IndexItem<P>>(maxEntries);
+  }
+
+  insert(item: IndexItem<P>): void {
+    this.tree.insert(item);
+  }
+
+  remove(item: IndexItem<P>): void {
+    this.tree.remove(item);
+  }
+
+  search(box: BBox): IndexItem<P>[] {
+    return this.tree.search(box);
+  }
+
+  load(items: IndexItem<P>[]): void {
+    this.tree.load(items);
+  }
+
+  clear(): void {
+    this.tree.clear();
+  }
+
+  get all(): IndexItem<P>[] {
+    return this.tree.all();
+  }
+}
+
+export interface PolygonSetOptions<P> {
+  /** Custom spatial index (e.g. wrap-aware for torus / Mobius geometries). */
+  index?: SpatialIndex<IndexItem<P>>;
+  /** R-tree node capacity for the default index. */
+  maxEntries?: number;
+}
+
+/**
+ * A mutable collection of regular polygons with fast overlap queries.
+ *
+ * Usage:
+ *   const set = new PolygonSet(new EuclideanGeometry());
+ *   set.add({ a: {x:0,y:0}, b: {x:1,y:0}, n: 4 });
+ *   set.overlapsAny({ a: {x:0.5,y:0}, b: {x:1.5,y:0}, n: 3 }); // true
+ *   set.findOverlapping(spec);                                  // [poly, ...]
+ */
+export class PolygonSet<P = Vec2> {
+  private readonly geometry: Geometry<P>;
+  private readonly index: SpatialIndex<IndexItem<P>>;
+  private readonly items = new Map<number, IndexItem<P>>();
+  private nextId = 1;
+
+  constructor(geometry: Geometry<P>, options: PolygonSetOptions<P> = {}) {
+    this.geometry = geometry;
+    this.index =
+      options.index ?? new RTreeIndex<P>(options.maxEntries ?? 9);
+  }
+
+  /** Number of stored polygons. */
+  get size(): number {
+    return this.items.size;
+  }
+
+  /** The active geometry implementation. */
+  get geom(): Geometry<P> {
+    return this.geometry;
+  }
+
+  /**
+   * Add a polygon from its compact encoding (directed edge a -> b,
+   * clockwise, plus side count n). Returns the created polygon.
+   * Throws InvalidPolygonError for degenerate specs.
+   */
+  add(spec: PolySpec<P>): RegularPolygon<P> {
+    const polygon = new RegularPolygon<P>(this.nextId++, spec, this.geometry);
+    const item: IndexItem<P> = {
+      minX: polygon.bbox.minX,
+      minY: polygon.bbox.minY,
+      maxX: polygon.bbox.maxX,
+      maxY: polygon.bbox.maxY,
+      polygon,
+    };
+    this.items.set(polygon.id, item);
+    this.index.insert(item);
+    return polygon;
+  }
+
+  addMany(specs: PolySpec<P>[]): RegularPolygon<P>[] {
+    return specs.map((s) => this.add(s));
+  }
+
+  /** Remove a polygon by id. Returns false if not present. */
+  remove(id: number): boolean {
+    const item = this.items.get(id);
+    if (!item) return false;
+    this.items.delete(id);
+    this.index.remove(item);
+    return true;
+  }
+
+  has(id: number): boolean {
+    return this.items.has(id);
+  }
+
+  get(id: number): RegularPolygon<P> | undefined {
+    return this.items.get(id)?.polygon;
+  }
+
+  /** All stored polygons, in insertion order. */
+  list(): RegularPolygon<P>[] {
+    return [...this.items.values()].map((i) => i.polygon);
+  }
+
+  *[Symbol.iterator](): IterableIterator<RegularPolygon<P>> {
+    for (const item of this.items.values()) yield item.polygon;
+  }
+
+  /**
+   * True iff a polygon with this encoding overlaps any stored polygon
+   * (positive-area intersection; mere touching does not count).
+   */
+  overlapsAny(spec: PolySpec<P>): boolean {
+    const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
+    const box = this.geometry.bbox(verts);
+    for (const item of this.index.search(box)) {
+      if (this.geometry.overlap(verts, item.polygon.vertices)) return true;
+    }
+    return false;
+  }
+
+  /** All stored polygons overlapping the given encoding. */
+  findOverlapping(spec: PolySpec<P>): RegularPolygon<P>[] {
+    const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
+    const box = this.geometry.bbox(verts);
+    const out: RegularPolygon<P>[] = [];
+    for (const item of this.index.search(box)) {
+      if (this.geometry.overlap(verts, item.polygon.vertices)) out.push(item.polygon);
+    }
+    return out;
+  }
+
+  /** All ids of stored polygons overlapping the given encoding. */
+  findOverlappingIds(spec: PolySpec<P>): number[] {
+    return this.findOverlapping(spec).map((p) => p.id);
+  }
+
+  /**
+   * Every overlapping pair among the stored polygons, as [lowerId, higherId].
+   * Uses the index for candidate generation, so it stays near-linear for
+   * sparse sets.
+   */
+  allOverlappingPairs(): [RegularPolygon<P>, RegularPolygon<P>][] {
+    const pairs: [RegularPolygon<P>, RegularPolygon<P>][] = [];
+    for (const item of this.items.values()) {
+      for (const cand of this.index.search(item)) {
+        if (cand.polygon.id <= item.polygon.id) continue;
+        if (this.geometry.overlap(item.polygon.vertices, cand.polygon.vertices)) {
+          pairs.push([item.polygon, cand.polygon]);
+        }
+      }
+    }
+    return pairs;
+  }
+
+  /** Remove everything. Ids restart from 1. */
+  clear(): void {
+    this.items.clear();
+    this.index.clear();
+    this.nextId = 1;
+  }
+
+  /** Export all specs (for serialization / re-import). */
+  toSpecs(): PolySpec<P>[] {
+    return this.list().map((p) => p.spec);
+  }
+}

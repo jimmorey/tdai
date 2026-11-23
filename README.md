@@ -1,0 +1,167 @@
+# tdai
+
+A TypeScript library for handling and storing **sets of regular polygons**, with
+fast overlap queries and a pluggable geometry layer (Euclidean today; spherical,
+hyperbolic, and quotient spaces such as the Mobius strip by implementing one
+interface).
+
+## The encoding
+
+A regular polygon is fully described by **two points and a side count**:
+
+```ts
+type PolySpec = { a: Vec2; b: Vec2; n: number }  // a -> b is one edge, clockwise
+```
+
+- The directed edge `a -> b` is traversed in **clockwise** order.
+- The polygon's interior therefore lies to the **RIGHT** of `a -> b`
+  (standard math orientation, y up).
+- All other vertices are derived: the circumcenter is
+  `midpoint(a,b) + rightNormal(a->b) * (s/2)·cot(pi/n)` and the remaining
+  vertices are rotations of `a` about it in steps of `-2pi/n`.
+
+```
+        a ●───────►● b          interior is below the arrow
+          ┌─────────┐
+          │         │
+          └─────────┘
+```
+
+## Install
+
+```sh
+npm install tdai
+```
+
+Requires Node >= 20. (On Termux, install with `npm install --no-bin-links`;
+see [Termux notes](#termux-notes).)
+
+## Usage
+
+```ts
+import { EuclideanGeometry, PolygonSet } from "tdai";
+
+const set = new PolygonSet(new EuclideanGeometry());
+
+// A unit square [0,1]^2: top edge traversed left->right (clockwise).
+set.add({ a: { x: 0, y: 1 }, b: { x: 1, y: 1 }, n: 4 });
+// A square [1,2]x[0,1] touching the first along x = 1.
+set.add({ a: { x: 1, y: 1 }, b: { x: 2, y: 1 }, n: 4 });
+// A pentagon.
+set.add({ a: { x: 5, y: 5 }, b: { x: 6, y: 5 }, n: 5 });
+
+// Does a NEW polygon overlap anything stored? (positive-area only;
+// mere touching does NOT count)
+set.overlapsAny({ a: { x: 0.5, y: 1.5 }, b: { x: 1.5, y: 1.5 }, n: 4 }); // true
+
+// Which polygons overlap it?
+const hits = set.findOverlapping({ a: { x: 0.5, y: 1.5 }, b: { x: 1.5, y: 1.5 }, n: 4 });
+hits.map((p) => p.id); // ids of overlapping stored polygons
+
+// Self-query: every overlapping pair in the set
+set.allOverlappingPairs(); // [[polyA, polyB], ...] unordered, each pair once
+
+// Lifecycle
+const p = set.add({ a: { x: 10, y: 11 }, b: { x: 11, y: 11 }, n: 3 });
+p.vertices; // all 3 vertices, clockwise, derived from the encoding
+p.bbox;     // axis-aligned bounding box
+set.remove(p.id);
+set.size;
+[...set];   // iterate stored polygons in insertion order
+set.toSpecs(); // export encodings for serialization
+```
+
+### API
+
+**`PolygonSet`** — the store (generic over the point type `P`):
+
+| Method | Description |
+|---|---|
+| `add(spec)` / `addMany(specs)` | expand encoding, index, and store; throws `InvalidPolygonError` for `n < 3`, non-integer `n`, `a === b`, or non-finite coordinates |
+| `remove(id)` / `has(id)` / `get(id)` / `clear()` | lifecycle |
+| `size` / `list()` / iteration | access |
+| `overlapsAny(spec)` | fast "does this new polygon hit anything?" |
+| `findOverlapping(spec)` / `findOverlappingIds(spec)` | all stored polygons overlapping the encoding |
+| `allOverlappingPairs()` | every overlapping pair among stored polygons |
+| `toSpecs()` | export encodings (round-trips with `addMany`) |
+
+**`EuclideanGeometry`** — helpers beyond the `Geometry` interface:
+`circumcenter`, `circumradius`, `inradius`, `edgeLength`, `area`,
+`perimeter`, `containsPoint` (strict interior), `validate`.
+
+### How queries stay fast
+
+1. Each polygon's bbox goes into an **R-tree** ([rbush](https://github.com/mourner/rbush)).
+2. A query expands the encoding to vertices + bbox, fetches bbox candidates
+   from the tree — O(log n)-ish.
+3. Candidates are tested precisely with the **Separating Axis Theorem**
+   (regular polygons are convex, so SAT is necessary and sufficient).
+   Projection overlap must exceed `eps` (default `1e-9`) on every axis, so
+   touching polygons — sharing an edge or a vertex — are correctly reported
+   as **not** overlapping.
+
+## Pluggable geometries
+
+Everything geometry-specific lives behind one interface:
+
+```ts
+interface Geometry<P = Vec2> {
+  readonly name: string;
+  vertices(a: P, b: P, n: number): P[]; // clockwise expansion
+  bbox(verts: P[]): BBox;               // in the geometry's model coords
+  overlap(vertsA: P[], vertsB: P[]): boolean; // positive-area only
+  containsPoint?(p: P, verts: P[]): boolean;
+}
+```
+
+`PolygonSet` never inspects coordinates itself — it only asks the geometry for
+vertices, bboxes, and the overlap verdict. Swap in a new implementation and all
+queries keep working (see `test/pluggable.test.ts` for two custom geometries).
+
+Extension recipes:
+
+- **Spherical** — points as unit vectors; the circumcenter formula becomes a
+  rotation of `a` about the great-circle pole of the plane `(a, b, normal)`;
+  edges are geodesic arcs; intersect via half-plane tests on the arcs' planes.
+- **Hyperbolic** (Poincare disk) — vertices via Mobius transformations that
+  rotate about the polygon's hyperbolic circumcenter; edge geodesics are arcs
+  orthogonal to the unit circle.
+- **Mobius strip / torus** (flat quotient manifolds) — the encoding is still a
+  directed edge + `n`; expand in a local chart, then handle wrap-around either
+  by **tile-lifting** (test the polygon against all copies of each stored
+  polygon in the universal cover) or by a wrap-aware `SpatialIndex` (inject one
+  via `new PolygonSet(geom, { index })`).
+
+The `SpatialIndex` interface (`insert / remove / search / load / clear`) is
+pluggable too, so geometries whose bboxes wrap around seams can replace the
+default R-tree with a periodic-boundary-aware structure.
+
+## Termux notes
+
+This project lives on `/storage` (shared Android storage), which is mounted
+`noexec` and does not support symlinks. Consequently:
+
+- install with `npm install --no-bin-links`;
+- npm scripts invoke `node ./node_modules/typescript/bin/tsc` directly;
+- tests run on the compiled output with `node --test dist/test/*.test.js`
+  (directory-form `node --test dist/test/` is broken on this Node build).
+
+## Development
+
+```sh
+npm install --no-bin-links
+npm run typecheck   # tsc --noEmit
+npm test            # build + node:test (37 tests)
+npm run build       # emit dist/
+```
+
+## Roadmap
+
+- [ ] Spherical geometry (`SphericalGeometry`)
+- [ ] Hyperbolic geometry, Poincare disk (`HyperbolicGeometry`)
+- [ ] Quotient geometries: torus, Mobius strip (wrap-aware index + tile lifting)
+- [ ] `PolygonSet` serialization (JSON) and bulk-load (`load(specs)`) with R-tree bulk packing
+
+## License
+
+MIT
