@@ -9,6 +9,17 @@ export interface IndexItem<P = Vec2> extends BBox {
 }
 
 /**
+ * A serializable snapshot of a stored polygon: its pure geometric encoding
+ * plus the mutable direction/colour attributes. JSON-safe for plain point
+ * types (e.g. Vec2).
+ */
+export interface PolygonRecord<P = Vec2> {
+  spec: PolySpec<P>;
+  direction: number;
+  colour: number;
+}
+
+/**
  * Default spatial index: an R-tree backed by rbush.
  * Items carry their bbox fields inline so rbush can index them directly.
  */
@@ -207,5 +218,39 @@ export class PolygonSet<P = Vec2> {
   /** Export all specs (for serialization / re-import). */
   toSpecs(): PolySpec<P>[] {
     return this.list().map((p) => p.spec);
+  }
+
+  /**
+   * Export all polygons as records: spec plus current direction and
+   * colour. Round-trips with loadRecords().
+   */
+  toRecords(): PolygonRecord<P>[] {
+    return this.list().map((p) => ({
+      spec: p.spec,
+      direction: p.direction,
+      colour: p.colour,
+    }));
+  }
+
+  /**
+   * Replace the set's contents with the given records. Ids are
+   * regenerated (1..n in record order); specs are re-validated, so an
+   * invalid record throws and leaves the set untouched (validation runs
+   * per record before clearing).
+   */
+  loadRecords(records: PolygonRecord<P>[]): void {
+    // Validate first: construction expands vertices, which throws on
+    // degenerate specs, before anything is cleared.
+    const staged = records.map((r) => {
+      const verts = this.geometry.vertices(r.spec.a, r.spec.b, r.spec.n);
+      return { record: r, verts };
+    });
+    this.clear();
+    for (const { record } of staged) {
+      this.add(record.spec, {
+        direction: record.direction,
+        colour: record.colour,
+      });
+    }
   }
 }

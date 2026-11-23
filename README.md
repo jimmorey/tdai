@@ -84,7 +84,8 @@ set.toSpecs(); // export encodings for serialization
 | `overlapsAny(spec)` | fast "does this new polygon hit anything?" |
 | `findOverlapping(spec)` / `findOverlappingIds(spec)` | all stored polygons overlapping the encoding |
 | `allOverlappingPairs()` | every overlapping pair among stored polygons |
-| `toSpecs()` | export encodings (round-trips with `addMany`) |
+| `toSpecs()` | export geometric encodings only (round-trips with `addMany`) |
+| `toRecords()` / `loadRecords(records)` | export/import `PolygonRecord { spec, direction, colour }` snapshots; `loadRecords` replaces the set (JSON-safe, validated before clearing) |
 
 **`EuclideanGeometry`** — helpers beyond the `Geometry` interface:
 `circumcenter`, `circumradius`, `inradius`, `edgeLength`, `area`,
@@ -204,7 +205,8 @@ npm run build       # emit dist/
 - [ ] Spherical geometry (`SphericalGeometry`)
 - [ ] Hyperbolic geometry, Poincare disk (`HyperbolicGeometry`)
 - [ ] Quotient geometries: torus, Mobius strip (wrap-aware index + tile lifting)
-- [ ] `PolygonSet` serialization (JSON) and bulk-load (`load(specs)`) with R-tree bulk packing
+- [x] `PolygonSet` serialization: `toRecords()` / `loadRecords()`
+- [ ] R-tree bulk packing on load (currently sequential inserts)
 
 ## License
 

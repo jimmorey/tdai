@@ -249,3 +249,55 @@ describe("PolygonSet attribute plumbing", () => {
     assert.equal(set.allOverlappingPairs().length, 0); // outward hexagon only touches
   });
 });
+
+describe("PolygonRecord round-trip", () => {
+  it("toRecords / loadRecords preserve spec, direction, colour", () => {
+    const set = new PolygonSet(G);
+    set.add(sq(0, 0, 1, 1), { direction: 1, colour: 3 });
+    const p2 = set.add(sq(0.5, 0.5, 1.5, 1.5), { colour: 9 });
+    p2.downColour(); // 9 -> 8
+    const doomed = set.add(sq(10, 10, 11, 11), { direction: 2, colour: 5 });
+    set.remove(doomed.id);
+
+    const records = set.toRecords();
+    assert.equal(records.length, 2);
+
+    const restored = new PolygonSet(G);
+    restored.loadRecords(records);
+    assert.deepEqual(restored.toRecords(), records);
+    assert.deepEqual(
+      restored.list().map((p) => [p.direction, p.colour]),
+      [[1, 3], [2, 8]],
+    );
+    // queries work correctly on restored data
+    assert.deepEqual(restored.findOverlappingIds(sq(1.1, 1.1, 1.9, 1.9)), [2]);
+  });
+
+  it("records survive JSON serialization", () => {
+    const set = new PolygonSet(G);
+    set.add(sq(0, 0, 1, 1), { direction: 2, colour: 7 });
+    const json = JSON.stringify(set.toRecords());
+    const restored = new PolygonSet(G);
+    restored.loadRecords(JSON.parse(json));
+    assert.deepEqual(restored.toRecords(), set.toRecords());
+  });
+
+  it("loadRecords replaces existing contents and validates before clearing", () => {
+    const set = new PolygonSet(G);
+    set.add(sq(0, 0, 1, 1));
+    const fresh = [{ spec: sq(5, 5, 6, 6), direction: 0, colour: 4 }];
+    set.loadRecords(fresh);
+    assert.equal(set.size, 1);
+    assert.deepEqual(set.toRecords(), fresh);
+
+    const before = set.toRecords();
+    assert.throws(
+      () =>
+        set.loadRecords([
+          { spec: { a: v(0, 0), b: v(1, 0), n: 2 }, direction: 0, colour: 0 },
+        ]),
+      /integer >= 3/,
+    );
+    assert.deepEqual(set.toRecords(), before); // untouched
+  });
+});

@@ -17,4 +17,4 @@ export { RegularPolygon, UNATTACHED_ID } from "./polygon.js";
 export type { PolygonAttrs } from "./polygon.js";
 
 export { PolygonSet, RTreeIndex } from "./polygonSet.js";
-export type { IndexItem, PolygonSetOptions } from "./polygonSet.js";
+export type { IndexItem, PolygonSetOptions, PolygonRecord } from "./polygonSet.js";
