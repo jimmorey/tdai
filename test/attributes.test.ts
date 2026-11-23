@@ -55,16 +55,27 @@ describe("TD_COLOURS", () => {
 });
 
 describe("direction property", () => {
-  it("defaults to 0 and edge() is the encoding edge", () => {
-    const p = unitSquare();
-    assert.equal(p.direction, 0);
+  it("defaults to the opposite edge (n/2 even, floor(n/2)+1 odd)", () => {
+    assert.equal(unitSquare().direction, 2); // n=4 -> 2
+    const tri = new RegularPolygon(UNATTACHED_ID, { a: v(0, 0), b: v(1, 0), n: 3 }, G);
+    assert.equal(tri.direction, 2); // floor(3/2)+1
+    const pent = new RegularPolygon(UNATTACHED_ID, { a: v(0, 0), b: v(1, 0), n: 5 }, G);
+    assert.equal(pent.direction, 3); // floor(5/2)+1
+    const hex = new RegularPolygon(UNATTACHED_ID, { a: v(0, 0), b: v(1, 0), n: 6 }, G);
+    assert.equal(hex.direction, 3); // 6/2
+    // explicit direction still honored
+    assert.equal(unitSquare({ direction: 0 }).direction, 0);
+  });
+
+  it("direction 0 is the encoding edge", () => {
+    const p = unitSquare({ direction: 0 });
     const [from, to] = p.edge();
     assert.deepEqual(from, p.vertices[0]);
     assert.deepEqual(to, p.vertices[1]);
   });
 
   it("right()/left() step clockwise/counter-clockwise with wrap", () => {
-    const p = unitSquare();
+    const p = unitSquare({ direction: 0 });
     const seen: number[] = [];
     for (let k = 0; k < 5; k++) {
       seen.push(p.direction);
@@ -149,7 +160,7 @@ describe("colour property", () => {
 
 describe("RegularPolygon.create", () => {
   it("grows a new square outward across the active edge", () => {
-    const rp = unitSquare(); // direction 0: top edge (0,1) -> (1,1)
+    const rp = unitSquare({ direction: 0 }); // edge 0: top edge (0,1) -> (1,1)
     const created = RegularPolygon.create(rp, 4);
     assert.equal(created.id, UNATTACHED_ID);
     assert.equal(created.colour, rp.colour);
@@ -160,7 +171,7 @@ describe("RegularPolygon.create", () => {
   });
 
   it("uses the edge given by rp's direction", () => {
-    const rp = unitSquare();
+    const rp = unitSquare({ direction: 0 });
     rp.right(); // direction 1: right edge (1,1) -> (1,0)
     const created = RegularPolygon.create(rp, 4);
     // reversed edge (1,0) -> (1,1): new square grows to the RIGHT
@@ -168,7 +179,7 @@ describe("RegularPolygon.create", () => {
   });
 
   it("supports a different side count and carries the colour", () => {
-    const rp = unitSquare({ colour: 3 });
+    const rp = unitSquare({ direction: 0, colour: 3 });
     const tri = RegularPolygon.create(rp, 3);
     assert.equal(tri.n, 3);
     assert.equal(tri.colour, 3);
@@ -182,7 +193,7 @@ describe("RegularPolygon.create", () => {
 
   it("chains into a strip via PolygonSet.addPolygon", () => {
     const set = new PolygonSet(G);
-    const base = set.add(sq(0, 0, 1, 1), { colour: 1 });
+    const base = set.add(sq(0, 0, 1, 1), { colour: 1, direction: 0 });
     let prev = base;
     for (let k = 0; k < 4; k++) {
       // create() grows from prev's ACTIVE edge; the new polygon's edge 0

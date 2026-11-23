@@ -3,7 +3,10 @@ import { BBox, Geometry, PolySpec, Vec2 } from "./types.js";
 
 /** Initial attribute values for a polygon. */
 export interface PolygonAttrs {
-  /** Initial edge index; wrapped modulo the side count. Default 0. */
+  /**
+   * Initial edge index; wrapped modulo the side count.
+   * Default: n/2 for even n, floor(n/2)+1 for odd n.
+   */
   direction?: number;
   /** Initial TD_COLOURS index; wrapped modulo TD_COLOUR_COUNT. Default 0. */
   colour?: number;
@@ -20,6 +23,8 @@ export const UNATTACHED_ID = -1;
  *  - direction: which edge is "active". 0 is the encoding edge
  *    (vertices[0] -> vertices[1]); each +1 steps to the next clockwise
  *    edge. Equivalent modulo the number of sides (n == sides === 0).
+ *    Defaults to spec.n / 2 when n is even, Math.floor(spec.n / 2) + 1
+ *    when n is odd (the edge opposite the encoding edge).
  *  - colour: index into TD_COLOURS, wrapping modulo TD_COLOUR_COUNT.
  */
 export class RegularPolygon<P = Vec2> {
@@ -43,7 +48,12 @@ export class RegularPolygon<P = Vec2> {
     this.geometry = geometry;
     this.vertices = geometry.vertices(spec.a, spec.b, spec.n);
     this.bbox = geometry.bbox(this.vertices);
-    this._direction = wrapIndex(attrs.direction ?? 0, spec.n);
+    const defaultDirection =
+      spec.n % 2 === 0 ? spec.n / 2 : Math.floor(spec.n / 2) + 1;
+    this._direction = wrapIndex(
+      attrs.direction ?? defaultDirection,
+      spec.n,
+    );
     this._colour = wrapIndex(attrs.colour ?? 0, TD_COLOUR_COUNT);
   }
 

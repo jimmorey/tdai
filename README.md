@@ -97,8 +97,10 @@ Each `RegularPolygon` carries two mutable integer indices:
 - **`direction`** — the *active edge*. `0` is the encoding edge
   (`vertices[0] -> vertices[1]`); `+1` steps to the next clockwise edge, and
   the index wraps modulo `n` (so `n` is equivalent to `0`).
-  `right()` / `left()` step it by ±1; `edge()` returns the active
-  directed edge `[from, to]`.
+  Defaults to `n / 2` for even `n` and `Math.floor(n / 2) + 1` for odd `n`
+  — the edge opposite the encoding edge — unless overridden via
+  `add(spec, { direction })`. `right()` / `left()` step it by ±1; `edge()`
+  returns the active directed edge `[from, to]`.
 - **`colour`** — an index into the static 10-entry palette `TD_COLOURS`
   (`{ r, g, b }` 8-bit). It wraps modulo 10: `changeColour(i)` sets it,
   `upColour()` / `downColour()` step ±1 with wrap.
