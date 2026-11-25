@@ -18,7 +18,8 @@
     "build": "node ./node_modules/typescript/bin/tsc -p .",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
     "pretest": "npm run build",
-    "test": "node --test dist/test/*.test.js"
+    "test": "node --test dist/test/*.test.js",
+    "simple": "npm run build && node dist/test/simpleTests.js"
   },
   "keywords": [
     "geometry",
