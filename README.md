@@ -184,6 +184,29 @@ undo(set, updates); // exact rewind: set empty again
 
 Unknown characters throw `TileDriveError`.
 
+### Display
+
+Two renderers draw a `PolygonSet` plus its current polygon — tiles filled
+from `TD_COLOURS`, the current polygon outlined, and its **active edge**
+highlighted:
+
+```ts
+import { drawToCanvas, toSVG } from "tdai";
+
+// Canvas: any 2D-context-like object (browser, OffscreenCanvas, node-canvas)
+drawToCanvas(ctx, set, current, { scale: 40 });
+
+// SVG: standalone markup string, no DOM required
+const svg = toSVG(set, current, { background: "#222", flipY: true });
+```
+
+`DisplayOptions`: `scale` (px per unit, default 100), `width`/`height`/
+`padding` (auto-fit by default), `background`, `flipY` (default true —
+world +y points up), `tileStroke`/`tileLineWidth`, `currentStroke`/
+`currentLineWidth`, `activeEdgeStroke`/`activeEdgeLineWidth`,
+`showActiveEdge`. Line tiles (`n = 2`) are stroked, never filled.
+`Canvas2DLike` is a minimal structural type, so no DOM typings are needed.
+
 ## Pluggable geometries
 
 Everything geometry-specific lives behind one interface:

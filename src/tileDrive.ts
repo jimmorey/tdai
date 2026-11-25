@@ -1,7 +1,8 @@
 import { EuclideanGeometry } from "./euclidean.js";
+import { TD_COLOURS } from "./colours.js";
 import { PolygonSet } from "./polygonSet.js";
 import { RegularPolygon, UNATTACHED_ID } from "./polygon.js";
-import type { PolySpec, Vec2 } from "./types.js";
+import type { BBox, PolySpec, Vec2 } from "./types.js";
 
 /** Error for malformed tileDrive scripts. */
 export class TileDriveError extends Error {
@@ -155,4 +156,232 @@ export function run(
   current: RegularPolygon<Vec2> = defaultCurrent(),
 ): TileResult<Vec2> {
   return execute(current, script, set);
+}
+
+/* ------------------------------------------------------------------ */
+/* Display                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Minimal structural type for a 2D drawing context: satisfied by the
+ * browser's CanvasRenderingContext2D / OffscreenCanvasRenderingContext2D
+ * and by node-canvas, without pulling in DOM typings.
+ */
+export interface Canvas2DLike {
+  fillStyle: string;
+  strokeStyle: string;
+  lineWidth: number;
+  beginPath(): void;
+  moveTo(x: number, y: number): void;
+  lineTo(x: number, y: number): void;
+  closePath(): void;
+  fill(): void;
+  stroke(): void;
+  fillRect?(x: number, y: number, w: number, h: number): void;
+}
+
+export interface DisplayOptions {
+  /** Pixels per world unit. Default 100. */
+  scale?: number;
+  /** Viewport size in px; defaults to fit the content plus padding. */
+  width?: number;
+  height?: number;
+  /** Padding around content in px. Default 8. */
+  padding?: number;
+  /** Background colour. Default "#ffffff". */
+  background?: string;
+  /** Flip the y axis so world +y points up on screen. Default true. */
+  flipY?: boolean;
+  /** Per-tile outline colour. Default "rgba(0,0,0,0.25)". */
+  tileStroke?: string;
+  tileLineWidth?: number;
+  /** Outline of the current polygon. Default "#111111". */
+  currentStroke?: string;
+  currentLineWidth?: number;
+  /** Highlight of the current polygon's active edge. Default "#e11d48". */
+  activeEdgeStroke?: string;
+  activeEdgeLineWidth?: number;
+  /** Draw the current polygon's active edge. Default true. */
+  showActiveEdge?: boolean;
+}
+
+interface View {
+  minX: number;
+  maxY: number;
+  minY: number;
+  scale: number;
+  width: number;
+  height: number;
+  padding: number;
+  flipY: boolean;
+}
+
+function cssColour(index: number): string {
+  const c = TD_COLOURS[((index % 10) + 10) % 10];
+  return `rgb(${c.r},${c.g},${c.b})`;
+}
+
+function unionBox(boxes: BBox[]): BBox | null {
+  if (boxes.length === 0) return null;
+  let b: BBox = { ...boxes[0] };
+  for (const x of boxes.slice(1)) {
+    b = {
+      minX: Math.min(b.minX, x.minX),
+      minY: Math.min(b.minY, x.minY),
+      maxX: Math.max(b.maxX, x.maxX),
+      maxY: Math.max(b.maxY, x.maxY),
+    };
+  }
+  return b;
+}
+
+function makeView(
+  set: PolygonSet<Vec2>,
+  current: RegularPolygon<Vec2> | undefined,
+  opts: DisplayOptions,
+): View {
+  const scale = opts.scale ?? 100;
+  const padding = opts.padding ?? 8;
+  const boxes = set.list().map((p) => p.bbox);
+  if (current) boxes.push(current.bbox);
+  const content = unionBox(boxes) ?? { minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 };
+  const w = opts.width ?? Math.round((content.maxX - content.minX) * scale) + 2 * padding;
+  const h = opts.height ?? Math.round((content.maxY - content.minY) * scale) + 2 * padding;
+  return {
+    minX: content.minX,
+    minY: content.minY,
+    maxY: content.maxY,
+    scale,
+    width: w,
+    height: h,
+    padding,
+    flipY: opts.flipY ?? true,
+  };
+}
+
+function tx(view: View, x: number): number {
+  return (x - view.minX) * view.scale + view.padding;
+}
+
+function ty(view: View, y: number): number {
+  const s = view.flipY ? view.maxY - y : y - view.minY;
+  return s * view.scale + view.padding;
+}
+
+const fmt = (n: number): string => {
+  const r = Math.round(n * 1000) / 1000;
+  return Object.is(r, -0) ? "0" : String(r);
+};
+
+/**
+ * Render a PolygonSet (and optionally its current polygon) onto a
+ * canvas-like 2D context. Tiles are filled from TD_COLOURS; the current
+ * polygon is outlined and its active edge highlighted.
+ */
+export function drawToCanvas(
+  ctx: Canvas2DLike,
+  set: PolygonSet<Vec2>,
+  current?: RegularPolygon<Vec2>,
+  opts: DisplayOptions = {},
+): void {
+  const view = makeView(set, current, opts);
+  if (ctx.fillRect) {
+    ctx.fillStyle = opts.background ?? "#ffffff";
+    ctx.fillRect(0, 0, view.width, view.height);
+  }
+
+  const tracePolygon = (poly: RegularPolygon<Vec2>) => {
+    ctx.beginPath();
+    const vs = poly.vertices;
+    ctx.moveTo(tx(view, vs[0].x), ty(view, vs[0].y));
+    for (let i = 1; i < vs.length; i++) {
+      ctx.lineTo(tx(view, vs[i].x), ty(view, vs[i].y));
+    }
+    if (poly.n > 2) ctx.closePath();
+  };
+
+  for (const poly of set) {
+    tracePolygon(poly);
+    if (poly.n === 2) {
+      ctx.strokeStyle = cssColour(poly.colour);
+      ctx.lineWidth = opts.tileLineWidth ?? 1;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = cssColour(poly.colour);
+      ctx.fill();
+      ctx.strokeStyle = opts.tileStroke ?? "rgba(0,0,0,0.25)";
+      ctx.lineWidth = opts.tileLineWidth ?? 1;
+      ctx.stroke();
+    }
+  }
+
+  if (current) {
+    tracePolygon(current);
+    ctx.strokeStyle = opts.currentStroke ?? "#111111";
+    ctx.lineWidth = opts.currentLineWidth ?? 3;
+    ctx.stroke();
+    if (opts.showActiveEdge ?? true) {
+      const [from, to] = current.edge();
+      ctx.beginPath();
+      ctx.moveTo(tx(view, from.x), ty(view, from.y));
+      ctx.lineTo(tx(view, to.x), ty(view, to.y));
+      ctx.strokeStyle = opts.activeEdgeStroke ?? "#e11d48";
+      ctx.lineWidth = opts.activeEdgeLineWidth ?? 4;
+      ctx.stroke();
+    }
+  }
+}
+
+/**
+ * Render a PolygonSet (and optionally its current polygon) as a
+ * standalone SVG document string. Same visual conventions as
+ * drawToCanvas; returns the markup, touching no DOM.
+ */
+export function toSVG(
+  set: PolygonSet<Vec2>,
+  current?: RegularPolygon<Vec2>,
+  opts: DisplayOptions = {},
+): string {
+  const view = makeView(set, current, opts);
+  const parts: string[] = [];
+  parts.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${view.width}" height="${view.height}" viewBox="0 0 ${view.width} ${view.height}">`,
+  );
+  parts.push(
+    `<rect width="100%" height="100%" fill="${opts.background ?? "#ffffff"}"/>`,
+  );
+
+  for (const poly of set) {
+    const pts = poly.vertices
+      .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+      .join(" ");
+    const colour = cssColour(poly.colour);
+    if (poly.n === 2) {
+      parts.push(
+        `<polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="${opts.tileLineWidth ?? 1}"/>`,
+      );
+    } else {
+      parts.push(
+        `<polygon points="${pts}" fill="${colour}" stroke="${opts.tileStroke ?? "rgba(0,0,0,0.25)"}" stroke-width="${opts.tileLineWidth ?? 1}"/>`,
+      );
+    }
+  }
+
+  if (current) {
+    const pts = current.vertices
+      .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+      .join(" ");
+    parts.push(
+      `<polygon points="${pts}" fill="none" stroke="${opts.currentStroke ?? "#111111"}" stroke-width="${opts.currentLineWidth ?? 3}"/>`,
+    );
+    if (opts.showActiveEdge ?? true) {
+      const [from, to] = current.edge();
+      parts.push(
+        `<line x1="${fmt(tx(view, from.x))}" y1="${fmt(ty(view, from.y))}" x2="${fmt(tx(view, to.x))}" y2="${fmt(ty(view, to.y))}" stroke="${opts.activeEdgeStroke ?? "#e11d48"}" stroke-width="${opts.activeEdgeLineWidth ?? 4}"/>`,
+      );
+    }
+  }
+
+  parts.push("</svg>");
+  return parts.join("\n");
 }

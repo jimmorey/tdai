@@ -24,7 +24,14 @@ export {
   undo,
   run,
   defaultCurrent,
+  drawToCanvas,
+  toSVG,
   TileDriveError,
   SIDES_BY_INSTRUCTION,
 } from "./tileDrive.js";
-export type { Update, TileResult } from "./tileDrive.js";
+export type {
+  Update,
+  TileResult,
+  Canvas2DLike,
+  DisplayOptions,
+} from "./tileDrive.js";
