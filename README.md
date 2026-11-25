@@ -103,8 +103,14 @@ Each `RegularPolygon` carries two mutable integer indices:
   `add(spec, { direction })`. `right()` / `left()` step it by ±1; `edge()`
   returns the active directed edge `[from, to]`.
 - **`colour`** — an index into the static 10-entry palette `TD_COLOURS`
-  (`{ r, g, b }` 8-bit). It wraps modulo 10: `changeColour(i)` sets it,
-  `upColour()` / `downColour()` step ±1 with wrap.
+  (`{ r, g, b }` 8-bit): red, orange, yellow, green, olive, blue, purple,
+  pink, light-grey, dark-grey. It wraps modulo 10: `changeColour(i)` sets
+  it, `upColour()` / `downColour()` step ±1 with wrap. The tileDrive
+  language reaches the same palette through the characters
+  `r o y g l b p i a k` (`COLOUR_BY_INSTRUCTION`).
+- **`leaveTrail`** — boolean (default `true`): whether tileDrive digit and
+  colour instructions persist the polygon into the `PolygonSet`. Grown
+  children inherit it from their parent.
 
 **`RegularPolygon.create(rp, ns)`** builds a new polygon of `ns` sides on
 `rp`'s active edge, traversed **in reverse** — so the new polygon grows
@@ -155,13 +161,25 @@ them exactly (ids, directions and colours included).
 
 | Char | Instruction |
 |---|---|
-| `3`–`9` | create the regular 3..9-gon on the current polygon's **active edge**, traversed in reverse (grows outward across that edge), carrying the current colour; becomes the new current and is added to the set |
+| `3`–`9` | create the regular 3..9-gon on the current polygon's **active edge**, traversed in reverse (grows outward across that edge), carrying the current colour and trail flag; becomes the new current |
 | `0` / `1` | create a decagon / hendecagon (same rules) |
-| `2` | create the **empty polygon** — a line (n = 2); added to the set, but with zero area it never overlaps anything |
+| `2` | create the **empty polygon** — a line (n = 2); with zero area it never overlaps anything |
 | `<` / `>` | rotate the current polygon's direction left (CCW) / right (CW) by one edge |
+| `r` `o` `y` `g` `l` `b` `p` `i` `a` `k` | set the current colour to red, orange, yellow, green, olive, blue, purple, pink, light-grey, dark-grey |
+| `t` | toggle the current polygon's `leaveTrail` (inherited by everything grown from it; default **on**) |
+
+Digits **and** colour instructions persist their result to the set only
+while `leaveTrail` is set; with the trail off they just move the current
+polygon around invisibly — `"4t44"` lays one square then skips two.
+A colour change on a *stored* polygon appears in the update list as
+**remove-then-add** (the old-coloured copy overlaps the new one, so the
+deletion rule prunes it): `"55g5"` → `add, add, remove, add, add`,
+ending with one red and two green pentagons. With the trail, gaps are
+easy: `"5t55tg"` gives a red pentagon, the gap of the missing pentagon,
+and a green pentagon.
 
 The default `current` is `defaultCurrent()`: the empty polygon with points
-`(-0.5, 0)` and `(0.5, 0)`.
+`(-0.5, 0)` and `(0.5, 0)` (trail on, colour red).
 
 **Deletion rule:** before a new polygon is added, every stored polygon it
 *overlaps* (positive area) is removed — and in the returned update list all

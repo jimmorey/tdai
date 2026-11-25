@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { EuclideanGeometry } from "../src/euclidean.js";
 import { PolygonSet } from "../src/polygonSet.js";
 import { RegularPolygon, UNATTACHED_ID } from "../src/polygon.js";
-import { TD_COLOURS, TD_COLOUR_COUNT, wrapIndex } from "../src/colours.js";
+import { TD_COLOURS, TD_COLOUR_COUNT, COLOUR_BY_INSTRUCTION, wrapIndex } from "../src/colours.js";
 import type { PolySpec, Vec2 } from "../src/types.js";
 
 const G = new EuclideanGeometry();
@@ -43,6 +43,32 @@ describe("TD_COLOURS", () => {
         assert.ok(Number.isInteger(ch) && ch >= 0 && ch <= 255);
       }
     }
+  });
+
+  it("matches the specified palette", () => {
+    const expected: [number, number, number][] = [
+      [255, 0, 0],
+      [255, 170, 0],
+      [255, 255, 0],
+      [67, 204, 0],
+      [141, 153, 38],
+      [0, 0, 255],
+      [153, 0, 153],
+      [255, 165, 250],
+      [220, 220, 220],
+      [40, 40, 40],
+    ];
+    expected.forEach(([r, g, b], i) => {
+      assert.deepEqual([TD_COLOURS[i].r, TD_COLOURS[i].g, TD_COLOURS[i].b], [r, g, b]);
+    });
+  });
+
+  it("colour instruction chars map to palette indices in order", () => {
+    const chars = "royglbpiak";
+    for (let i = 0; i < chars.length; i++) {
+      assert.equal(COLOUR_BY_INSTRUCTION[chars[i]], i);
+    }
+    assert.equal(Object.keys(COLOUR_BY_INSTRUCTION).length, 10);
   });
 
   it("wrapIndex normalizes any integer into [0, m)", () => {

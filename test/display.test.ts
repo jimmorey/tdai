@@ -50,11 +50,11 @@ describe("toSVG", () => {
   it("fills tiles with their TD_COLOURS colour", () => {
     const set = new PolygonSet(G);
     set.add({ a: v(0, 1), b: v(1, 1), n: 4 }, { colour: 0 }); // red square
-    set.add({ a: v(2, 3), b: v(3, 3), n: 4 }, { colour: 2 }); // blue square
+    set.add({ a: v(2, 3), b: v(3, 3), n: 4 }, { colour: 2 }); // yellow square
     const svg = toSVG(set);
     assert.equal(svg.split("<polygon").length - 1, 2);
     assert.ok(svg.includes('fill="rgb(255,0,0)"'));
-    assert.ok(svg.includes('fill="rgb(0,0,255)"'));
+    assert.ok(svg.includes('fill="rgb(255,255,0)"'));
   });
 
   it("maps world coords with y-up (flipY default): (0,1) -> (8,8)", () => {
@@ -99,12 +99,12 @@ describe("drawToCanvas", () => {
   it("fills each tile with its colour after a background", () => {
     const set = new PolygonSet(G);
     set.add({ a: v(0, 1), b: v(1, 1), n: 4 }, { colour: 0 });
-    set.add({ a: v(2, 3), b: v(3, 3), n: 4 }, { colour: 1 }); // green
+    set.add({ a: v(2, 3), b: v(3, 3), n: 4 }, { colour: 1 }); // orange
     const ctx = new MockCtx();
     drawToCanvas(ctx, set);
     assert.equal(ctx.ops[0], "fillRect 316x316 #ffffff"); // content [0,3]^2
     assert.equal(ctx.ops.filter((o) => o === "fill rgb(255,0,0)").length, 1);
-    assert.equal(ctx.ops.filter((o) => o === "fill rgb(0,255,0)").length, 1);
+    assert.equal(ctx.ops.filter((o) => o === "fill rgb(255,170,0)").length, 1);
   });
 
   it("strokes the current outline and active edge with default styles", () => {

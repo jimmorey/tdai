@@ -154,6 +154,105 @@ describe("execute: overlap deletions", () => {
   });
 });
 
+describe("execute: colour instructions", () => {
+  it("colour chars set the current colour index", () => {
+    const set = new PolygonSet(G);
+    const { current } = execute(defaultCurrent(G), "5g", set);
+    assert.equal(current.colour, 3); // green
+    const s2 = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "5k", s2).current.colour, 9);
+  });
+
+  it("all ten colour characters map to distinct indices 0..9", () => {
+    const seen = new Set<number>();
+    for (const ch of "royglbpiak") {
+      const set = new PolygonSet(G);
+      const { current } = execute(defaultCurrent(G), `5${ch}`, set);
+      seen.add(current.colour);
+    }
+    assert.equal(seen.size, 10);
+  });
+
+  it("recolouring a stored polygon: deletes old copy, adds new (55g5)", () => {
+    const set = new PolygonSet(G);
+    const { updates } = execute(defaultCurrent(G), "55g5", set);
+    // add P1 red, add P2 red, [g] remove P2 + add P2 green, add P3 green
+    assert.deepEqual(
+      updates.map((u) => u.kind),
+      ["add", "add", "remove", "add", "add"],
+    );
+    assert.equal(set.size, 3);
+    assert.deepEqual(set.list().map((p) => p.colour), [0, 3, 3]);
+  });
+
+  it("recolouring an unattached trail-less current does not add it", () => {
+    const set = new PolygonSet(G);
+    const { current, updates } = execute(defaultCurrent(G), "t5r", set);
+    assert.equal(updates.length, 0);
+    assert.equal(set.size, 0);
+    assert.equal(current.leaveTrail, false);
+  });
+
+  it("recolouring an unattached current with trail persists it", () => {
+    const set = new PolygonSet(G);
+    const { current, updates } = execute(defaultCurrent(G), "t5tr", set);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].kind, "add");
+    assert.equal(set.size, 1);
+    assert.equal(current.id, 1);
+  });
+});
+
+describe("execute: leaveTrail", () => {
+  it("defaults to true and is inherited by grown polygons", () => {
+    const c = defaultCurrent(G);
+    assert.equal(c.leaveTrail, true);
+    const set = new PolygonSet(G);
+    const { current } = execute(c, "46", set);
+    assert.equal(current.leaveTrail, true);
+  });
+
+  it('"t" toggles it; trail-less digits leave gaps (5t55tg)', () => {
+    const set = new PolygonSet(G);
+    const { current, updates } = execute(defaultCurrent(G), "5t55tg", set);
+    // red pentagon, a missing (trail-less) pentagon, green pentagon
+    assert.equal(set.size, 2);
+    assert.deepEqual(set.list().map((p) => p.colour), [0, 3]);
+    assert.deepEqual(
+      updates.map((u) => u.kind),
+      ["add", "add"],
+    );
+    assert.equal(current.n, 5);
+    assert.equal(current.leaveTrail, true);
+  });
+
+  it("trail is inherited while off, then re-enabled", () => {
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "4t44", set); // one square, two skipped
+    assert.equal(set.size, 1);
+  });
+
+  it("unknown characters still throw TileDriveError", () => {
+    const set = new PolygonSet(G);
+    assert.throws(() => execute(defaultCurrent(G), "z", set), TileDriveError);
+  });
+
+  it("undo reverses colour re-adds exactly", () => {
+    const set = new PolygonSet(G);
+    const { updates } = execute(defaultCurrent(G), "55g5", set);
+    undo(set, updates);
+    assert.equal(set.size, 0);
+    // re-running produces the same scene
+    const set2 = new PolygonSet(G);
+    execute(defaultCurrent(G), "55g5", set2);
+    assert.deepEqual(set2.toRecords().map((r) => [r.spec.n, r.colour]), [
+      [5, 0],
+      [5, 3],
+      [5, 3],
+    ]);
+  });
+});
+
 describe("undo", () => {
   it("restores an empty set after a full script", () => {
     const set = new PolygonSet(G);

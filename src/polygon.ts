@@ -8,8 +8,15 @@ export interface PolygonAttrs {
    * Default: n/2 for even n, floor(n/2)+1 for odd n.
    */
   direction?: number;
-  /** Initial TD_COLOURS index; wrapped modulo TD_COLOUR_COUNT. Default 0. */
+  /**
+   * Initial TD_COLOURS index; wrapped modulo TD_COLOUR_COUNT. Default 0.
+   */
   colour?: number;
+  /**
+   * Whether tileDrive digit/colour instructions persist this polygon
+   * (and its descendants) into the PolygonSet. Default true.
+   */
+  leaveTrail?: boolean;
 }
 
 /** id of a polygon that is not attached to any PolygonSet. */
@@ -26,6 +33,8 @@ export const UNATTACHED_ID = -1;
  *    Defaults to spec.n / 2 when n is even, Math.floor(spec.n / 2) + 1
  *    when n is odd (the edge opposite the encoding edge).
  *  - colour: index into TD_COLOURS, wrapping modulo TD_COLOUR_COUNT.
+ *  - leaveTrail: whether tileDrive instructions persist the polygon
+ *    into the PolygonSet (default true; see tileDrive.ts).
  */
 export class RegularPolygon<P = Vec2> {
   readonly id: number;
@@ -36,6 +45,13 @@ export class RegularPolygon<P = Vec2> {
 
   private _direction: number;
   private _colour: number;
+
+  /**
+   * tileDrive flag: when true, digit and colour instructions persist
+   * the polygon into the PolygonSet; when false they only affect the
+   * current polygon. Mutable, inherited by grown children.
+   */
+  leaveTrail: boolean;
 
   constructor(
     id: number,
@@ -55,6 +71,7 @@ export class RegularPolygon<P = Vec2> {
       spec.n,
     );
     this._colour = wrapIndex(attrs.colour ?? 0, TD_COLOUR_COUNT);
+    this.leaveTrail = attrs.leaveTrail ?? true;
   }
 
   get n(): number {
@@ -137,6 +154,6 @@ export class RegularPolygon<P = Vec2> {
   }
 
   toString(): string {
-    return `RegularPolygon#${this.id} (n=${this.spec.n}, dir=${this._direction}, colour=${this._colour})`;
+    return `RegularPolygon#${this.id} (n=${this.spec.n}, dir=${this._direction}, colour=${this._colour}, trail=${this.leaveTrail})`;
   }
 }

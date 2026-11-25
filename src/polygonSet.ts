@@ -114,6 +114,7 @@ export class PolygonSet<P = Vec2> {
     const attached = new RegularPolygon<P>(this.nextId++, poly.spec, this.geometry, {
       direction: poly.direction,
       colour: poly.colour,
+      leaveTrail: poly.leaveTrail,
     });
     this.register(attached);
     return attached;

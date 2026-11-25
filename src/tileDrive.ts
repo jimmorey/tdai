@@ -1,5 +1,5 @@
 import { EuclideanGeometry } from "./euclidean.js";
-import { TD_COLOURS } from "./colours.js";
+import { COLOUR_BY_INSTRUCTION, TD_COLOURS } from "./colours.js";
 import { PolygonSet } from "./polygonSet.js";
 import { RegularPolygon, UNATTACHED_ID } from "./polygon.js";
 import type { BBox, PolySpec, Vec2 } from "./types.js";
@@ -57,21 +57,48 @@ export function defaultCurrent(
 }
 
 /**
+ * Persist `poly` into `set`: delete every stored polygon it overlaps
+ * (deletions recorded first), then store a copy. Returns the stored
+ * copy, which becomes the new current.
+ */
+function persist<P>(
+  poly: RegularPolygon<P>,
+  set: PolygonSet<P>,
+  updates: Update<P>[],
+): RegularPolygon<P> {
+  for (const victim of set.findOverlapping(poly.spec)) {
+    updates.push({ kind: "remove", polygon: victim });
+    set.remove(victim.id);
+  }
+  const stored = set.addPolygon(poly);
+  updates.push({ kind: "add", polygon: stored });
+  return stored;
+}
+
+/**
  * Run a tileDrive script, mutating `set`, starting from `current`.
  *
  * Language (single characters):
  *  - "3".."9", "0", "1": create the regular polygon with 3..9, 10, 11
  *    sides on the current polygon's ACTIVE EDGE, traversed in reverse
  *    (so the new polygon grows outward across that edge), carrying the
- *    current colour. Its active edge defaults to the one opposite the
- *    shared edge, so consecutive digits march outward. The new polygon
- *    becomes "current" and is added to the set — but first, any
- *    polygons already in the set that OVERLAP it (positive area) are
- *    deleted. Deletion updates precede the addition update.
- *  - "2": same, but creates the empty polygon (a line). Lines are added
- *    to the set but, having zero area, never trigger deletions.
+ *    current colour and leaveTrail. Its active edge defaults to the one
+ *    opposite the shared edge, so consecutive digits march outward. The
+ *    new polygon becomes "current"; if leaveTrail is set it is also
+ *    added to the set — after deleting any stored polygons it overlaps
+ *    (deletions precede the addition in the update list). With
+ *    leaveTrail cleared it only affects the current polygon.
+ *  - "2": same, but creates the empty polygon (a line).
  *  - "<" / ">": rotate the current polygon's direction left
  *    (counter-clockwise) / right (clockwise) by one edge.
+ *  - "r","o","y","g","l","b","p","i","a","k": set the current colour
+ *    index (red, orange, yellow, green, olive, blue, purple, pink,
+ *    light-grey, dark-grey). If leaveTrail is set, the current polygon
+ *    is also persisted: its old overlapping copy is deleted and the
+ *    re-coloured version added (so a recolour of a stored polygon
+ *    appears in the updates as remove-then-add).
+ *  - "t": toggle the current polygon's leaveTrail (inherited by
+ *    polygons grown from it). Default true.
  *
  * Every performed effect is recorded as a reversible Update and also
  * returned. Rotations of unattached polygons (e.g. the default current
@@ -97,6 +124,18 @@ export function execute<P>(
       continue;
     }
 
+    if (ch === "t") {
+      cur.leaveTrail = !cur.leaveTrail;
+      continue;
+    }
+
+    const colourIndex = COLOUR_BY_INSTRUCTION[ch];
+    if (colourIndex !== undefined) {
+      cur.changeColour(colourIndex);
+      if (cur.leaveTrail) cur = persist(cur, set, updates);
+      continue;
+    }
+
     const ns = SIDES_BY_INSTRUCTION[ch];
     if (ns === undefined) {
       throw new TileDriveError(`unknown instruction '${ch}'`);
@@ -107,18 +146,12 @@ export function execute<P>(
     const spec: PolySpec<P> = { a: to, b: from, n: ns };
     const grown = new RegularPolygon<P>(UNATTACHED_ID, spec, cur.geometry, {
       colour: cur.colour,
+      leaveTrail: cur.leaveTrail,
       // direction omitted: defaults to the edge opposite the shared one
     });
 
-    // Deletions: drop every stored polygon the new one overlaps.
-    for (const victim of set.findOverlapping(grown.spec)) {
-      updates.push({ kind: "remove", polygon: victim });
-      set.remove(victim.id);
-    }
-
-    const stored = set.addPolygon(grown);
-    updates.push({ kind: "add", polygon: stored });
-    cur = stored;
+    if (grown.leaveTrail) cur = persist(grown, set, updates);
+    else cur = grown;
   }
 
   return { current: cur, updates };

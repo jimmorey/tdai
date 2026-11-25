@@ -10,7 +10,12 @@ export { InvalidPolygonError } from "./types.js";
 export { EuclideanGeometry } from "./euclidean.js";
 export type { EuclideanOptions } from "./euclidean.js";
 
-export { TD_COLOURS, TD_COLOUR_COUNT, wrapIndex } from "./colours.js";
+export {
+  TD_COLOURS,
+  TD_COLOUR_COUNT,
+  COLOUR_BY_INSTRUCTION,
+  wrapIndex,
+} from "./colours.js";
 export type { Colour } from "./colours.js";
 
 export { RegularPolygon, UNATTACHED_ID } from "./polygon.js";
