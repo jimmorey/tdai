@@ -19,14 +19,14 @@ interface Group {
 
 const GROUPS: Group[] = [
   {
-    title: "Pure growth",
-    scripts: ["4684", "55555", "33333", "53535", "54377634"],
+    title: "Growth with colours and trail toggles",
+    scripts: ["4r6i8p4o", "55t5t55", "3it33t3b3", "53535", "54377634"],
   },
   {
     title: "Rotation-stepped growth",
     scripts: [
       "4>6>4>4",
-      "7>5<<4>638",
+      "7>b5p<<4a>6k38",
       "4>4>4>4>",
       "5>5>5>5>",
       "6>>6>>6>>",
@@ -34,8 +34,8 @@ const GROUPS: Group[] = [
     ],
   },
   {
-    title: "Alternating rotations",
-    scripts: ["5<5>5<5>5<5>5<5>5<5>", "7>77>7>77>"],
+    title: "Alternating rotations with colour and trail edits",
+    scripts: ["5<5>5y<t5>5t<5>5<5b>5<5>", "7>77>7>77>"],
   },
 ];
 
@@ -69,7 +69,7 @@ function runScript(script: string): CardResult {
     const stats =
       `tiles: ${set.size} | adds: ${counts.add} | deletes: ${counts.remove} | ` +
       `rotates: ${counts.rotate} | current: n=${current.n} dir=${current.direction} ` +
-      `colour=${current.colour}`;
+      `colour=${current.colour} trail=${current.leaveTrail}`;
     return { script, svg, stats };
   } catch (err) {
     return {
@@ -124,8 +124,9 @@ const html = `<!DOCTYPE html>
 <h1>tileDrive SimpleTests</h1>
 <p>Each scene is produced by <code>execute(defaultCurrent(), script, set)</code>
 on a fresh PolygonSet. The current polygon is outlined in black; its active
-edge is highlighted in red. Colours come from <code>TD_COLOURS</code>
-(all scripts start at colour 0).</p>
+edge is highlighted in red. Colours come from <code>TD_COLOURS</code> via the
+<code>r o y g l b p i a k</code> instructions; <code>t</code> toggles the
+trail (trail-less digits move the current polygon without storing it).</p>
 ${sections.join("\n")}
 </body>
 </html>
