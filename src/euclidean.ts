@@ -19,6 +19,9 @@ export interface EuclideanOptions {
  * Conventions:
  *  - Standard math orientation (y up). Counter-clockwise = positive angles.
  *  - Polygon vertices are generated in CLOCKWISE order starting at `a`.
+ *  - n >= 3 generates a true regular polygon; n === 2 is the degenerate
+ *    "empty polygon": a line with vertices exactly [a, b] (zero area,
+ *    so it never overlaps anything).
  *  - The interior of the polygon lies to the RIGHT of the directed edge a -> b.
  *  - Circumcenter = midpoint(a,b) + right-normal(a->b) * apothem,
  *    where apothem = (s/2) * cot(pi/n) and s = |b - a|.
@@ -38,9 +41,9 @@ export class EuclideanGeometry implements Geometry<Vec2> {
 
   /** Validate a raw spec (used by PolygonSet before expansion). */
   validate(spec: PolySpec<Vec2>): void {
-    if (!Number.isInteger(spec.n) || spec.n < 3) {
+    if (!Number.isInteger(spec.n) || spec.n < 2) {
       throw new InvalidPolygonError(
-        `n must be an integer >= 3, got ${spec.n}`,
+        `n must be an integer >= 2, got ${spec.n}`,
       );
     }
     for (const p of [spec.a, spec.b]) {

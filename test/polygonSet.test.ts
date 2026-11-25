@@ -77,7 +77,7 @@ describe("PolygonSet lifecycle", () => {
 
   it("invalid specs are rejected at add time", () => {
     const set = new PolygonSet(new EuclideanGeometry());
-    assert.throws(() => set.add({ a: v(0, 0), b: v(1, 0), n: 2 }), InvalidPolygonError);
+    assert.throws(() => set.add({ a: v(0, 0), b: v(1, 0), n: 1 }), InvalidPolygonError);
     assert.throws(() => set.add({ a: v(0, 0), b: v(0, 0), n: 4 }), InvalidPolygonError);
     assert.equal(set.size, 0);
   });

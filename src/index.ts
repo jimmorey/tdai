@@ -18,3 +18,13 @@ export type { PolygonAttrs } from "./polygon.js";
 
 export { PolygonSet, RTreeIndex } from "./polygonSet.js";
 export type { IndexItem, PolygonSetOptions, PolygonRecord } from "./polygonSet.js";
+
+export {
+  execute,
+  undo,
+  run,
+  defaultCurrent,
+  TileDriveError,
+  SIDES_BY_INSTRUCTION,
+} from "./tileDrive.js";
+export type { Update, TileResult } from "./tileDrive.js";

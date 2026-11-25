@@ -135,6 +135,19 @@ export class PolygonSet<P = Vec2> {
     return specs.map((s) => this.add(s));
   }
 
+  /**
+   * Re-register an existing polygon instance under its original id (used
+   * to undo removals). Throws if the id is already occupied.
+   */
+  restore(poly: RegularPolygon<P>): RegularPolygon<P> {
+    if (this.items.has(poly.id)) {
+      throw new Error(`id ${poly.id} is already in the set`);
+    }
+    if (poly.id >= this.nextId) this.nextId = poly.id + 1;
+    this.register(poly);
+    return poly;
+  }
+
   /** Remove a polygon by id. Returns false if not present. */
   remove(id: number): boolean {
     const item = this.items.get(id);

@@ -77,7 +77,7 @@ set.toSpecs(); // export encodings for serialization
 
 | Method | Description |
 |---|---|
-| `add(spec, attrs?)` / `addMany(specs)` | expand encoding, index, and store; optional initial `{ direction, colour }`; throws `InvalidPolygonError` for `n < 3`, non-integer `n`, `a === b`, or non-finite coordinates |
+| `add(spec, attrs?)` / `addMany(specs)` | expand encoding, index, and store; optional initial `{ direction, colour }`; throws `InvalidPolygonError` for `n < 2`, non-integer `n`, `a === b`, or non-finite coordinates |
 | `addPolygon(poly)` | attach an externally created polygon (e.g. from `RegularPolygon.create`) under a fresh id, preserving its attributes |
 | `remove(id)` / `has(id)` / `get(id)` / `clear()` | lifecycle |
 | `size` / `list()` / iteration | access |
@@ -144,6 +144,45 @@ zero overlapping pairs — `set.allOverlappingPairs()` returns `[]`.
    Projection overlap must exceed `eps` (default `1e-9`) on every axis, so
    touching polygons — sharing an edge or a vertex — are correctly reported
    as **not** overlapping.
+
+## The tileDrive text language
+
+`tileDrive.ts` defines a tiny one-character instruction language that grows
+coloured, directioned polygons into a `PolygonSet`. `execute(current, script,
+set)` runs the script and returns the resulting `current` plus a list of
+**reversible updates** it performed on the set; `undo(set, updates)` rewinds
+them exactly (ids, directions and colours included).
+
+| Char | Instruction |
+|---|---|
+| `3`–`9` | create the regular 3..9-gon on the current polygon's **active edge**, traversed in reverse (grows outward across that edge), carrying the current colour; becomes the new current and is added to the set |
+| `0` / `1` | create a decagon / hendecagon (same rules) |
+| `2` | create the **empty polygon** — a line (n = 2); added to the set, but with zero area it never overlaps anything |
+| `<` / `>` | rotate the current polygon's direction left (CCW) / right (CW) by one edge |
+
+The default `current` is `defaultCurrent()`: the empty polygon with points
+`(-0.5, 0)` and `(0.5, 0)`.
+
+**Deletion rule:** before a new polygon is added, every stored polygon it
+*overlaps* (positive area) is removed — and in the returned update list all
+deletions precede the addition.
+
+New polygons start with the direction opposite the shared edge (the library's
+default), so consecutive digits **march outward**: `"444"` lays a strip of
+three touching squares. Rotating (`"44<<4"`) can point growth back over
+existing tiles, triggering deletions.
+
+```ts
+import { PolygonSet, EuclideanGeometry } from "tdai";
+import { defaultCurrent, execute, undo } from "tdai";
+
+const set = new PolygonSet(new EuclideanGeometry());
+const { current, updates } = execute(defaultCurrent(), "444<0", set);
+// current: a decagon; set: a square strip + decagon
+undo(set, updates); // exact rewind: set empty again
+```
+
+Unknown characters throw `TileDriveError`.
 
 ## Pluggable geometries
 

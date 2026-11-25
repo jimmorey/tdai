@@ -81,9 +81,9 @@ describe("vertex expansion", () => {
 });
 
 describe("spec validation", () => {
-  it("rejects n < 3, non-integer n, a === b, non-finite coords", () => {
-    assert.throws(() => G.vertices(v(0, 0), v(1, 0), 2), InvalidPolygonError);
-    assert.throws(() => G.vertices(v(0, 0), v(1, 0), 3.5), InvalidPolygonError);
+  it("rejects n < 2, non-integer n, a === b, non-finite coords", () => {
+    assert.throws(() => G.vertices(v(0, 0), v(1, 0), 1), InvalidPolygonError);
+    assert.throws(() => G.vertices(v(0, 0), v(1, 0), 2.5), InvalidPolygonError);
     assert.throws(() => G.vertices(v(0, 0), v(0, 0), 4), InvalidPolygonError);
     assert.throws(
       () => G.vertices(v(NaN, 0), v(1, 0), 4),
@@ -93,6 +93,21 @@ describe("spec validation", () => {
       () => G.vertices(v(0, 0), v(Infinity, 0), 4),
       InvalidPolygonError,
     );
+  });
+
+  it("n === 2 is the empty polygon (line): vertices are exactly [a, b]", () => {
+    const verts = G.vertices(v(-0.5, 0), v(0.5, 0), 2);
+    assert.deepEqual(verts, [v(-0.5, 0), v(0.5, 0)]);
+    assert.deepEqual(G.bbox(verts), { minX: -0.5, minY: 0, maxX: 0.5, maxY: 0 });
+  });
+
+  it("a line never overlaps anything (zero area)", () => {
+    const crossingLine = G.vertices(v(-5, 0.5), v(5, 0.5), 2);
+    const square = G.vertices(v(0, 1), v(1, 1), 4);
+    assert.equal(G.overlap(crossingLine, square), false);
+    assert.equal(G.overlap(square, crossingLine), false);
+    const diagonal = G.vertices(v(0, 0), v(1, 1), 2);
+    assert.equal(G.overlap(diagonal, square), false);
   });
 });
 

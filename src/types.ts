@@ -2,7 +2,7 @@
  * Core type definitions for the regular-polygon library.
  *
  * A regular polygon is encoded by a PolySpec: a directed edge (a -> b)
- * traversed in clockwise order, plus the number of sides n (>= 3).
+ * traversed in clockwise order, plus the number of sides n (>= 2).
  * All remaining vertices are derived from that encoding by the active
  * Geometry implementation.
  */
@@ -24,6 +24,8 @@ export interface BBox {
 /**
  * The compact encoding of a regular polygon:
  * one directed edge (a -> b, clockwise) and the side count.
+ * n >= 3 is a true regular polygon; n === 2 denotes the degenerate
+ * "empty polygon" (a line: vertices [a, b], zero area).
  *
  * The point type P is determined by the active geometry
  * (Vec2 for Euclidean; e.g. {x, y, z} unit vectors for spherical).
@@ -47,10 +49,11 @@ export interface Geometry<P = Vec2> {
 
   /**
    * Expand the directed-edge encoding into the full vertex list, in
-   * clockwise traversal order starting at `a`.
+   * clockwise traversal order starting at `a`. For n === 2 the result
+   * is exactly [a, b].
    *
    * Must throw an InvalidPolygonError for invalid specs
-   * (n not an integer >= 3, a === b, non-finite coordinates).
+   * (n not an integer >= 2, a === b, non-finite coordinates).
    */
   vertices(a: P, b: P, n: number): P[];
 

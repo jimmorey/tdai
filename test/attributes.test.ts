@@ -216,8 +216,8 @@ describe("RegularPolygon.create", () => {
   });
 
   it("rejects invalid side counts", () => {
-    const rp = unitSquare();
-    assert.throws(() => RegularPolygon.create(rp, 2), /integer >= 3/);
+    const rp = unitSquare({ direction: 0 });
+    assert.throws(() => RegularPolygon.create(rp, 1), /integer >= 2/);
   });
 });
 
@@ -294,9 +294,9 @@ describe("PolygonRecord round-trip", () => {
     assert.throws(
       () =>
         set.loadRecords([
-          { spec: { a: v(0, 0), b: v(1, 0), n: 2 }, direction: 0, colour: 0 },
+          { spec: { a: v(0, 0), b: v(1, 0), n: 1 }, direction: 0, colour: 0 },
         ]),
-      /integer >= 3/,
+      /integer >= 2/,
     );
     assert.deepEqual(set.toRecords(), before); // untouched
   });
