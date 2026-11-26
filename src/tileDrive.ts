@@ -104,6 +104,8 @@ function persist<P>(
  *  - "<" / ">": rotate the current polygon's direction left
  *    (counter-clockwise) / right (clockwise) by one edge.
  *    "," and "." are accepted as aliases (unshifted keys).
+ *    Adjacent opposite pairs "<>" and "><" cancel: they leave no
+ *    trace in history, banks, or the update list.
  *  - "r","o","y","g","l","b","p","i","a","k": set the current colour
  *    index (red, orange, yellow, green, olive, blue, purple, pink,
  *    light-grey, dark-grey). If leaveTrail is set, the current polygon
@@ -186,6 +188,16 @@ export function execute<P>(
   let history = "";
   let spliced = 0;
 
+  // A rotation's update is held pending until we know the next
+  // instruction does not cancel it ("<>" / "><" are net-zero pairs).
+  let pendingRotate: Extract<Update<P>, { kind: "rotate" }> | null = null;
+  const flushRotate = (): void => {
+    if (pendingRotate) {
+      updates.push(pendingRotate);
+      pendingRotate = null;
+    }
+  };
+
   // Snapshot of the initial current polygon: "x" resets the turtle to it.
   const initial = {
     spec: current.spec,
@@ -208,6 +220,7 @@ export function execute<P>(
     }
 
     if (ch === "{") {
+      flushRotate();
       history += ch;
       stack.push({
         poly: cur,
@@ -219,6 +232,7 @@ export function execute<P>(
     }
 
     if (ch === "}") {
+      flushRotate();
       history += ch;
       const s = stack.pop()!;
       s.poly.direction = s.direction;
@@ -291,6 +305,7 @@ export function execute<P>(
     }
 
     if (ch === "x") {
+      flushRotate();
       const letter = prog[++i];
       if (letter === undefined || letter < "A" || letter > "Z") {
         throw new TileDriveError("'x' must be followed by a bank letter A-Z");
@@ -318,18 +333,32 @@ export function execute<P>(
     }
 
     if (ch === "<" || ch === ">") {
-      history += ch;
+      const prev = history[history.length - 1];
+      if ((ch === ">" && prev === "<") || (ch === "<" && prev === ">")) {
+        // Net-zero pair: undo the rotation on cur, drop the previous
+        // rotation from history, and discard its pending update. The
+        // pair leaves no trace in history, banks, or updates.
+        if (ch === ">") cur.right();
+        else cur.left();
+        history = history.slice(0, -1);
+        pendingRotate = null;
+        continue;
+      }
+      flushRotate();
       const from = cur.direction;
       if (ch === "<") cur.left();
       else cur.right();
       const to = cur.direction;
-      if (cur.id !== UNATTACHED_ID && from !== to) {
-        updates.push({ kind: "rotate", id: cur.id, from, to });
-      }
+      history += ch;
+      pendingRotate =
+        cur.id !== UNATTACHED_ID && from !== to
+          ? { kind: "rotate", id: cur.id, from, to }
+          : null;
       continue;
     }
 
     if (ch === "t") {
+      flushRotate();
       history += ch;
       cur.leaveTrail = !cur.leaveTrail;
       continue;
@@ -337,6 +366,7 @@ export function execute<P>(
 
     const colourIndex = COLOUR_BY_INSTRUCTION[ch];
     if (colourIndex !== undefined) {
+      flushRotate();
       history += ch;
       cur.changeColour(colourIndex);
       if (cur.leaveTrail) cur = persist(cur, set, updates);
@@ -347,6 +377,7 @@ export function execute<P>(
     if (ns === undefined) {
       throw new TileDriveError(`unknown instruction '${ch}'`);
     }
+    flushRotate();
     history += ch;
 
     // Grow on the active edge, traversed in reverse.
@@ -361,6 +392,8 @@ export function execute<P>(
     if (grown.leaveTrail) cur = persist(grown, set, updates);
     else cur = grown;
   }
+
+  flushRotate();
 
   return { current: cur, updates };
 }

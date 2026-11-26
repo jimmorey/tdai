@@ -164,7 +164,7 @@ them exactly (ids, directions and colours included).
 | `3`–`9` | create the regular 3..9-gon on the current polygon's **active edge**, traversed in reverse (grows outward across that edge), carrying the current colour and trail flag; becomes the new current |
 | `0` / `1` | create a decagon / hendecagon (same rules) |
 | `2` | create the **empty polygon** — a line (n = 2); with zero area it never overlaps anything |
-| `<` / `>` | rotate the current polygon's direction left (CCW) / right (CW) by one edge |
+| `<` / `>` | rotate the current polygon's direction left (CCW) / right (CW) by one edge; `,` and `.` are accepted aliases. Adjacent opposite pairs `<>` and `><` cancel out and leave no trace in history, banks, or updates |
 | `r` `o` `y` `g` `l` `b` `p` `i` `a` `k` | set the current colour to red, orange, yellow, green, olive, blue, purple, pink, light-grey, dark-grey |
 | `t` | toggle the current polygon's `leaveTrail` (inherited by everything grown from it; default **on**) |
 | `{` / `}` | save / restore the current polygon (position, direction, colour, trail): growth branches inside the braces and resumes from the saved polygon afterwards; polygons made inside stay in the set |

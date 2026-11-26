@@ -353,6 +353,42 @@ describe("execute: branching and whitespace", () => {
     );
   });
 
+  it("'<>' and '><' cancel and leave no trace", () => {
+    const a = new PolygonSet(G);
+    const b = new PolygonSet(G);
+    const ra = execute(defaultCurrent(G), "4<>5><4", a);
+    const rb = execute(defaultCurrent(G), "454", b);
+    assert.deepEqual(a.toSpecs(), b.toSpecs());
+    assert.equal(
+      ra.updates.filter((u) => u.kind === "rotate").length,
+      0,
+    );
+    assert.equal(
+      rb.updates.filter((u) => u.kind === "rotate").length,
+      0,
+    );
+  });
+
+  it("cancelled rotations are eliminated from bank history", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "4<>><xA", set);
+    assert.equal(bank[0], "4");
+  });
+
+  it("pairs formed by bank splicing also cancel", () => {
+    resetBank();
+    bank[0] = "<";
+    const set = new PolygonSet(G);
+    const { current, updates } = execute(defaultCurrent(G), "4vA>", set);
+    assert.equal(
+      updates.filter((u) => u.kind === "rotate").length,
+      0,
+    );
+    assert.equal(current.direction, 2); // unchanged
+    assert.equal(set.size, 1);
+  });
+
   it("nested branches work", () => {
     const set = new PolygonSet(G);
     const { current, updates } = execute(defaultCurrent(G), "{>{>4}}", set);
