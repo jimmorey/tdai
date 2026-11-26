@@ -315,9 +315,22 @@ This project lives on `/storage` (shared Android storage), which is mounted
 ```sh
 npm install --no-bin-links
 npm run typecheck   # tsc --noEmit
-npm test            # build + node:test (37 tests)
+npm test            # build + node:test (128 tests)
 npm run build       # emit dist/
+npm run simple      # regenerate SimpleTests.html (20 scripted scenes)
+npm run tester      # regenerate TDTest.html (interactive language tester)
 ```
+
+## TDTest — interactive tester
+
+`TDTest.html` is a fully self-contained page (no server, no modules — it
+works straight from `file://`): type a tileDrive script into the textarea,
+press **Run** (or Ctrl+Enter), and the resulting `PolygonSet` renders as an
+SVG that fills the rest of the window, with the current polygon outlined,
+its active edge in red, and the seed line as a bold dashed overlay. A stats
+bar reports tiles, adds/deletes/rotates, the current polygon's attributes,
+and which banks were filled; language errors surface inline. The page is
+regenerated from the built library with `npm run tester`.
 
 ## Roadmap
 

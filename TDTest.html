@@ -1,0 +1,1791 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>TDTest — tileDrive tester</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; font-family: system-ui, sans-serif; background: #f5f5f7; }
+  header { padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; display: flex; gap: 12px; align-items: flex-start; }
+  #script { flex: 1; min-height: 72px; font-family: ui-monospace, monospace; font-size: 14px; padding: 8px; border: 1px solid #bbb; border-radius: 6px; resize: vertical; }
+  #run { align-self: stretch; padding: 0 22px; font-size: 15px; font-weight: 600; border: 0; border-radius: 6px; background: #e11d48; color: #fff; cursor: pointer; }
+  #run:hover { background: #be123c; }
+  #help { padding: 4px 16px; font-size: 12px; color: #555; background: #fafafa; border-bottom: 1px solid #eee; }
+  #help code { background: #eee; padding: 1px 4px; border-radius: 3px; }
+  #stats { padding: 4px 16px; font-size: 12px; color: #333; background: #fff; border-bottom: 1px solid #eee; min-height: 16px; }
+  #stats.error { color: #b00020; font-weight: 600; }
+  #viewport { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 8px; }
+  #viewport svg { max-width: 100%; max-height: 100%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.15); }
+</style>
+</head>
+<body>
+<header>
+  <textarea id="script" spellcheck="false" placeholder="type a tileDrive script...">4444</textarea>
+  <button id="run">Run</button>
+</header>
+<div id="help">
+  <code>3-9 0 1</code> sides · <code>&lt; &gt;</code> (or <code>, .</code>) rotate ·
+  <code>r o y g l b p i a k</code> colours · <code>t</code> trail ·
+  <code>{ }</code> branch · <code>vA xA</code> banks · <code>+7A +5[..] [..]</code> repeats ·
+  <code>2</code> line
+</div>
+<div id="stats"></div>
+<div id="viewport"></div>
+<script>
+(function () {
+(function (global, factory) {
+typeof exports === 'object' && typeof module !== 'undefined' ? module.exports = factory() :
+typeof define === 'function' && define.amd ? define(factory) :
+(global = typeof globalThis !== 'undefined' ? globalThis : global || self, global.RBush = factory());
+})(this, (function () { 'use strict';
+
+/**
+ * Rearranges items so that all items in the [left, k] are the smallest.
+ * The k-th element will have the (k - left + 1)-th smallest value in [left, right].
+ *
+ * @template T
+ * @param {T[]} arr the array to partially sort (in place)
+ * @param {number} k middle index for partial sorting (as defined above)
+ * @param {number} [left=0] left index of the range to sort
+ * @param {number} [right=arr.length-1] right index
+ * @param {(a: T, b: T) => number} [compare = (a, b) => a - b] compare function
+ */
+function quickselect(arr, k, left = 0, right = arr.length - 1, compare = defaultCompare) {
+
+    while (right > left) {
+        if (right - left > 600) {
+            const n = right - left + 1;
+            const m = k - left + 1;
+            const z = Math.log(n);
+            const s = 0.5 * Math.exp(2 * z / 3);
+            const sd = 0.5 * Math.sqrt(z * s * (n - s) / n) * (m - n / 2 < 0 ? -1 : 1);
+            const newLeft = Math.max(left, Math.floor(k - m * s / n + sd));
+            const newRight = Math.min(right, Math.floor(k + (n - m) * s / n + sd));
+            quickselect(arr, k, newLeft, newRight, compare);
+        }
+
+        const t = arr[k];
+        let i = left;
+        /** @type {number} */
+        let j = right;
+
+        swap(arr, left, k);
+        if (compare(arr[right], t) > 0) swap(arr, left, right);
+
+        while (i < j) {
+            swap(arr, i, j);
+            i++;
+            j--;
+            while (compare(arr[i], t) < 0) i++;
+            while (compare(arr[j], t) > 0) j--;
+        }
+
+        if (compare(arr[left], t) === 0) swap(arr, left, j);
+        else {
+            j++;
+            swap(arr, j, right);
+        }
+
+        if (j <= k) left = j + 1;
+        if (k <= j) right = j - 1;
+    }
+}
+
+/**
+ * @template T
+ * @param {T[]} arr
+ * @param {number} i
+ * @param {number} j
+ */
+function swap(arr, i, j) {
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+}
+
+/**
+ * @template T
+ * @param {T} a
+ * @param {T} b
+ * @returns {number}
+ */
+function defaultCompare(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+class RBush {
+    constructor(maxEntries = 9) {
+        // max entries in a node is 9 by default; min node fill is 40% for best performance
+        this._maxEntries = Math.max(4, maxEntries);
+        this._minEntries = Math.max(2, Math.ceil(this._maxEntries * 0.4));
+        this.clear();
+    }
+
+    all() {
+        return this._all(this.data, []);
+    }
+
+    search(bbox) {
+        let node = this.data;
+        const result = [];
+
+        if (!intersects(bbox, node)) return result;
+
+        const toBBox = this.toBBox;
+        const nodesToSearch = [];
+
+        while (node) {
+            for (let i = 0; i < node.children.length; i++) {
+                const child = node.children[i];
+                const childBBox = node.leaf ? toBBox(child) : child;
+
+                if (intersects(bbox, childBBox)) {
+                    if (node.leaf) result.push(child);
+                    else if (contains(bbox, childBBox)) this._all(child, result);
+                    else nodesToSearch.push(child);
+                }
+            }
+            node = nodesToSearch.pop();
+        }
+
+        return result;
+    }
+
+    collides(bbox) {
+        let node = this.data;
+
+        if (!intersects(bbox, node)) return false;
+
+        const nodesToSearch = [];
+        while (node) {
+            for (let i = 0; i < node.children.length; i++) {
+                const child = node.children[i];
+                const childBBox = node.leaf ? this.toBBox(child) : child;
+
+                if (intersects(bbox, childBBox)) {
+                    if (node.leaf || contains(bbox, childBBox)) return true;
+                    nodesToSearch.push(child);
+                }
+            }
+            node = nodesToSearch.pop();
+        }
+
+        return false;
+    }
+
+    load(data) {
+        if (!(data && data.length)) return this;
+
+        if (data.length < this._minEntries) {
+            for (let i = 0; i < data.length; i++) {
+                this.insert(data[i]);
+            }
+            return this;
+        }
+
+        // recursively build the tree with the given data from scratch using OMT algorithm
+        let node = this._build(data.slice(), 0, data.length - 1, 0);
+
+        if (!this.data.children.length) {
+            // save as is if tree is empty
+            this.data = node;
+
+        } else if (this.data.height === node.height) {
+            // split root if trees have the same height
+            this._splitRoot(this.data, node);
+
+        } else {
+            if (this.data.height < node.height) {
+                // swap trees if inserted one is bigger
+                const tmpNode = this.data;
+                this.data = node;
+                node = tmpNode;
+            }
+
+            // insert the small tree into the large tree at appropriate level
+            this._insert(node, this.data.height - node.height - 1, true);
+        }
+
+        return this;
+    }
+
+    insert(item) {
+        if (item) this._insert(item, this.data.height - 1);
+        return this;
+    }
+
+    clear() {
+        this.data = createNode([]);
+        return this;
+    }
+
+    remove(item, equalsFn) {
+        if (!item) return this;
+
+        let node = this.data;
+        const bbox = this.toBBox(item);
+        const path = [];
+        const indexes = [];
+        let i, parent, goingUp;
+
+        // depth-first iterative tree traversal
+        while (node || path.length) {
+
+            if (!node) { // go up
+                node = path.pop();
+                parent = path[path.length - 1];
+                i = indexes.pop();
+                goingUp = true;
+            }
+
+            if (node.leaf) { // check current node
+                const index = findItem(item, node.children, equalsFn);
+
+                if (index !== -1) {
+                    // item found, remove the item and condense tree upwards
+                    node.children.splice(index, 1);
+                    path.push(node);
+                    this._condense(path);
+                    return this;
+                }
+            }
+
+            if (!goingUp && !node.leaf && contains(node, bbox)) { // go down
+                path.push(node);
+                indexes.push(i);
+                i = 0;
+                parent = node;
+                node = node.children[0];
+
+            } else if (parent) { // go right
+                i++;
+                node = parent.children[i];
+                goingUp = false;
+
+            } else node = null; // nothing found
+        }
+
+        return this;
+    }
+
+    toBBox(item) { return item; }
+
+    compareMinX(a, b) { return a.minX - b.minX; }
+    compareMinY(a, b) { return a.minY - b.minY; }
+
+    toJSON() { return this.data; }
+
+    fromJSON(data) {
+        this.data = data;
+        return this;
+    }
+
+    _all(node, result) {
+        const nodesToSearch = [];
+        while (node) {
+            if (node.leaf) result.push(...node.children);
+            else nodesToSearch.push(...node.children);
+
+            node = nodesToSearch.pop();
+        }
+        return result;
+    }
+
+    _build(items, left, right, height) {
+
+        const N = right - left + 1;
+        let M = this._maxEntries;
+        let node;
+
+        if (N <= M) {
+            // reached leaf level; return leaf
+            node = createNode(items.slice(left, right + 1));
+            calcBBox(node, this.toBBox);
+            return node;
+        }
+
+        if (!height) {
+            // target height of the bulk-loaded tree
+            height = Math.ceil(Math.log(N) / Math.log(M));
+
+            // target number of root entries to maximize storage utilization
+            M = Math.ceil(N / Math.pow(M, height - 1));
+        }
+
+        node = createNode([]);
+        node.leaf = false;
+        node.height = height;
+
+        // split the items into M mostly square tiles
+
+        const N2 = Math.ceil(N / M);
+        const N1 = N2 * Math.ceil(Math.sqrt(M));
+
+        multiSelect(items, left, right, N1, this.compareMinX);
+
+        for (let i = left; i <= right; i += N1) {
+
+            const right2 = Math.min(i + N1 - 1, right);
+
+            multiSelect(items, i, right2, N2, this.compareMinY);
+
+            for (let j = i; j <= right2; j += N2) {
+
+                const right3 = Math.min(j + N2 - 1, right2);
+
+                // pack each entry recursively
+                node.children.push(this._build(items, j, right3, height - 1));
+            }
+        }
+
+        calcBBox(node, this.toBBox);
+
+        return node;
+    }
+
+    _chooseSubtree(bbox, node, level, path) {
+        while (true) {
+            path.push(node);
+
+            if (node.leaf || path.length - 1 === level) break;
+
+            let minArea = Infinity;
+            let minEnlargement = Infinity;
+            let targetNode;
+
+            for (let i = 0; i < node.children.length; i++) {
+                const child = node.children[i];
+                const area = bboxArea(child);
+                const enlargement = enlargedArea(bbox, child) - area;
+
+                // choose entry with the least area enlargement
+                if (enlargement < minEnlargement) {
+                    minEnlargement = enlargement;
+                    minArea = area < minArea ? area : minArea;
+                    targetNode = child;
+
+                } else if (enlargement === minEnlargement) {
+                    // otherwise choose one with the smallest area
+                    if (area < minArea) {
+                        minArea = area;
+                        targetNode = child;
+                    }
+                }
+            }
+
+            node = targetNode || node.children[0];
+        }
+
+        return node;
+    }
+
+    _insert(item, level, isNode) {
+        const bbox = isNode ? item : this.toBBox(item);
+        const insertPath = [];
+
+        // find the best node for accommodating the item, saving all nodes along the path too
+        const node = this._chooseSubtree(bbox, this.data, level, insertPath);
+
+        // put the item into the node
+        node.children.push(item);
+        extend(node, bbox);
+
+        // split on node overflow; propagate upwards if necessary
+        while (level >= 0) {
+            if (insertPath[level].children.length > this._maxEntries) {
+                this._split(insertPath, level);
+                level--;
+            } else break;
+        }
+
+        // adjust bboxes along the insertion path
+        this._adjustParentBBoxes(bbox, insertPath, level);
+    }
+
+    // split overflowed node into two
+    _split(insertPath, level) {
+        const node = insertPath[level];
+        const M = node.children.length;
+        const m = this._minEntries;
+
+        this._chooseSplitAxis(node, m, M);
+
+        const splitIndex = this._chooseSplitIndex(node, m, M);
+
+        const newNode = createNode(node.children.splice(splitIndex, node.children.length - splitIndex));
+        newNode.height = node.height;
+        newNode.leaf = node.leaf;
+
+        calcBBox(node, this.toBBox);
+        calcBBox(newNode, this.toBBox);
+
+        if (level) insertPath[level - 1].children.push(newNode);
+        else this._splitRoot(node, newNode);
+    }
+
+    _splitRoot(node, newNode) {
+        // split root node
+        this.data = createNode([node, newNode]);
+        this.data.height = node.height + 1;
+        this.data.leaf = false;
+        calcBBox(this.data, this.toBBox);
+    }
+
+    _chooseSplitIndex(node, m, M) {
+        let index;
+        let minOverlap = Infinity;
+        let minArea = Infinity;
+
+        for (let i = m; i <= M - m; i++) {
+            const bbox1 = distBBox(node, 0, i, this.toBBox);
+            const bbox2 = distBBox(node, i, M, this.toBBox);
+
+            const overlap = intersectionArea(bbox1, bbox2);
+            const area = bboxArea(bbox1) + bboxArea(bbox2);
+
+            // choose distribution with minimum overlap
+            if (overlap < minOverlap) {
+                minOverlap = overlap;
+                index = i;
+
+                minArea = area < minArea ? area : minArea;
+
+            } else if (overlap === minOverlap) {
+                // otherwise choose distribution with minimum area
+                if (area < minArea) {
+                    minArea = area;
+                    index = i;
+                }
+            }
+        }
+
+        return index || M - m;
+    }
+
+    // sorts node children by the best axis for split
+    _chooseSplitAxis(node, m, M) {
+        const compareMinX = node.leaf ? this.compareMinX : compareNodeMinX;
+        const compareMinY = node.leaf ? this.compareMinY : compareNodeMinY;
+        const xMargin = this._allDistMargin(node, m, M, compareMinX);
+        const yMargin = this._allDistMargin(node, m, M, compareMinY);
+
+        // if total distributions margin value is minimal for x, sort by minX,
+        // otherwise it's already sorted by minY
+        if (xMargin < yMargin) node.children.sort(compareMinX);
+    }
+
+    // total margin of all possible split distributions where each node is at least m full
+    _allDistMargin(node, m, M, compare) {
+        node.children.sort(compare);
+
+        const toBBox = this.toBBox;
+        const leftBBox = distBBox(node, 0, m, toBBox);
+        const rightBBox = distBBox(node, M - m, M, toBBox);
+        let margin = bboxMargin(leftBBox) + bboxMargin(rightBBox);
+
+        for (let i = m; i < M - m; i++) {
+            const child = node.children[i];
+            extend(leftBBox, node.leaf ? toBBox(child) : child);
+            margin += bboxMargin(leftBBox);
+        }
+
+        for (let i = M - m - 1; i >= m; i--) {
+            const child = node.children[i];
+            extend(rightBBox, node.leaf ? toBBox(child) : child);
+            margin += bboxMargin(rightBBox);
+        }
+
+        return margin;
+    }
+
+    _adjustParentBBoxes(bbox, path, level) {
+        // adjust bboxes along the given tree path
+        for (let i = level; i >= 0; i--) {
+            extend(path[i], bbox);
+        }
+    }
+
+    _condense(path) {
+        // go through the path, removing empty nodes and updating bboxes
+        for (let i = path.length - 1, siblings; i >= 0; i--) {
+            if (path[i].children.length === 0) {
+                if (i > 0) {
+                    siblings = path[i - 1].children;
+                    siblings.splice(siblings.indexOf(path[i]), 1);
+
+                } else this.clear();
+
+            } else calcBBox(path[i], this.toBBox);
+        }
+    }
+}
+
+function findItem(item, items, equalsFn) {
+    if (!equalsFn) return items.indexOf(item);
+
+    for (let i = 0; i < items.length; i++) {
+        if (equalsFn(item, items[i])) return i;
+    }
+    return -1;
+}
+
+// calculate node's bbox from bboxes of its children
+function calcBBox(node, toBBox) {
+    distBBox(node, 0, node.children.length, toBBox, node);
+}
+
+// min bounding rectangle of node children from k to p-1
+function distBBox(node, k, p, toBBox, destNode) {
+    if (!destNode) destNode = createNode(null);
+    destNode.minX = Infinity;
+    destNode.minY = Infinity;
+    destNode.maxX = -Infinity;
+    destNode.maxY = -Infinity;
+
+    for (let i = k; i < p; i++) {
+        const child = node.children[i];
+        extend(destNode, node.leaf ? toBBox(child) : child);
+    }
+
+    return destNode;
+}
+
+function extend(a, b) {
+    a.minX = Math.min(a.minX, b.minX);
+    a.minY = Math.min(a.minY, b.minY);
+    a.maxX = Math.max(a.maxX, b.maxX);
+    a.maxY = Math.max(a.maxY, b.maxY);
+    return a;
+}
+
+function compareNodeMinX(a, b) { return a.minX - b.minX; }
+function compareNodeMinY(a, b) { return a.minY - b.minY; }
+
+function bboxArea(a)   { return (a.maxX - a.minX) * (a.maxY - a.minY); }
+function bboxMargin(a) { return (a.maxX - a.minX) + (a.maxY - a.minY); }
+
+function enlargedArea(a, b) {
+    return (Math.max(b.maxX, a.maxX) - Math.min(b.minX, a.minX)) *
+           (Math.max(b.maxY, a.maxY) - Math.min(b.minY, a.minY));
+}
+
+function intersectionArea(a, b) {
+    const minX = Math.max(a.minX, b.minX);
+    const minY = Math.max(a.minY, b.minY);
+    const maxX = Math.min(a.maxX, b.maxX);
+    const maxY = Math.min(a.maxY, b.maxY);
+
+    return Math.max(0, maxX - minX) *
+           Math.max(0, maxY - minY);
+}
+
+function contains(a, b) {
+    return a.minX <= b.minX &&
+           a.minY <= b.minY &&
+           b.maxX <= a.maxX &&
+           b.maxY <= a.maxY;
+}
+
+function intersects(a, b) {
+    return b.minX <= a.maxX &&
+           b.minY <= a.maxY &&
+           b.maxX >= a.minX &&
+           b.maxY >= a.minY;
+}
+
+function createNode(children) {
+    return {
+        children,
+        height: 1,
+        leaf: true,
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity
+    };
+}
+
+// sort an array so that items come in groups of n unsorted items, with groups sorted between each other;
+// combines selection algorithm with binary divide & conquer approach
+
+function multiSelect(arr, left, right, n, compare) {
+    const stack = [left, right];
+
+    while (stack.length) {
+        right = stack.pop();
+        left = stack.pop();
+
+        if (right - left <= n) continue;
+
+        const mid = left + Math.ceil((right - left) / n / 2) * n;
+        quickselect(arr, mid, left, right, compare);
+
+        stack.push(left, mid, mid, right);
+    }
+}
+
+return RBush;
+
+}));
+
+var RBush = globalThis.RBush;
+/**
+ * Core type definitions for the regular-polygon library.
+ *
+ * A regular polygon is encoded by a PolySpec: a directed edge (a -> b)
+ * traversed in clockwise order, plus the number of sides n (>= 2).
+ * All remaining vertices are derived from that encoding by the active
+ * Geometry implementation.
+ */
+/** Error thrown when a PolySpec cannot describe a regular polygon. */
+class InvalidPolygonError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "InvalidPolygonError";
+    }
+}
+//# sourceMappingURL=types.js.map
+/**
+ * The static palette referenced by a polygon's `colour` index.
+ * Exactly 10 entries; indices wrap modulo TD_COLOUR_COUNT.
+ */
+const TD_COLOURS = [
+    { r: 255, g: 0, b: 0 }, // 0 red
+    { r: 255, g: 170, b: 0 }, // 1 orange
+    { r: 255, g: 255, b: 0 }, // 2 yellow
+    { r: 67, g: 204, b: 0 }, // 3 green
+    { r: 141, g: 153, b: 38 }, // 4 olive
+    { r: 0, g: 0, b: 255 }, // 5 blue
+    { r: 153, g: 0, b: 153 }, // 6 purple
+    { r: 255, g: 165, b: 250 }, // 7 pink
+    { r: 220, g: 220, b: 220 }, // 8 light grey
+    { r: 40, g: 40, b: 40 }, // 9 dark grey
+];
+/** Number of colours in TD_COLOURS. */
+const TD_COLOUR_COUNT = TD_COLOURS.length;
+/**
+ * tileDrive colour instructions: each character sets the colour index
+ * into TD_COLOURS (aligned with the palette order above).
+ */
+const COLOUR_BY_INSTRUCTION = {
+    r: 0, // red
+    o: 1, // orange
+    y: 2, // yellow
+    g: 3, // green
+    l: 4, // olive
+    b: 5, // blue
+    p: 6, // purple
+    i: 7, // pink
+    a: 8, // light grey
+    k: 9, // dark grey
+};
+/** Wrap an arbitrary integer into [0, m). */
+function wrapIndex(x, m) {
+    if (!Number.isInteger(x)) {
+        throw new RangeError(`index must be an integer, got ${x}`);
+    }
+    return ((x % m) + m) % m;
+}
+//# sourceMappingURL=colours.js.map
+const PI = Math.PI;
+/**
+ * Full Euclidean-plane implementation of the Geometry interface.
+ *
+ * Conventions:
+ *  - Standard math orientation (y up). Counter-clockwise = positive angles.
+ *  - Polygon vertices are generated in CLOCKWISE order starting at `a`.
+ *  - n >= 3 generates a true regular polygon; n === 2 is the degenerate
+ *    "empty polygon": a line with vertices exactly [a, b] (zero area,
+ *    so it never overlaps anything).
+ *  - The interior of the polygon lies to the RIGHT of the directed edge a -> b.
+ *  - Circumcenter = midpoint(a,b) + right-normal(a->b) * apothem,
+ *    where apothem = (s/2) * cot(pi/n) and s = |b - a|.
+ *  - Remaining vertices = rotate `a` about the circumcenter in steps of
+ *    -2*pi/n (clockwise).
+ */
+class EuclideanGeometry {
+    name = "euclidean";
+    eps;
+    /** Below this edge length a spec is considered degenerate. */
+    static MIN_EDGE = 1e-12;
+    constructor(options = {}) {
+        this.eps = options.eps ?? 1e-9;
+    }
+    /** Validate a raw spec (used by PolygonSet before expansion). */
+    validate(spec) {
+        if (!Number.isInteger(spec.n) || spec.n < 2) {
+            throw new InvalidPolygonError(`n must be an integer >= 2, got ${spec.n}`);
+        }
+        for (const p of [spec.a, spec.b]) {
+            if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+                throw new InvalidPolygonError(`vertices must have finite coordinates, got (${p.x}, ${p.y})`);
+            }
+        }
+        const s = this.edgeLength(spec.a, spec.b);
+        if (s <= EuclideanGeometry.MIN_EDGE) {
+            throw new InvalidPolygonError("edge a->b is degenerate: a and b must be distinct");
+        }
+    }
+    /** Length of the directed edge a -> b. */
+    edgeLength(a, b) {
+        return Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    /** Circumcenter of the regular polygon described by (a, b, n). */
+    circumcenter(a, b, n) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const s = Math.hypot(dx, dy);
+        // apothem = (s/2) * cot(pi/n)
+        const apothem = s / 2 / Math.tan(PI / n);
+        // right normal of (dx, dy) is (dy, -dx), normalized by /s
+        return {
+            x: (a.x + b.x) / 2 + (dy / s) * apothem,
+            y: (a.y + b.y) / 2 - (dx / s) * apothem,
+        };
+    }
+    /** Circumradius of the regular polygon described by (a, b, n). */
+    circumradius(a, b, n) {
+        const s = Math.hypot(b.x - a.x, b.y - a.y);
+        return s / 2 / Math.sin(PI / n);
+    }
+    /** Inradius (apothem) of the regular polygon described by (a, b, n). */
+    inradius(a, b, n) {
+        const s = Math.hypot(b.x - a.x, b.y - a.y);
+        return s / 2 / Math.tan(PI / n);
+    }
+    /**
+     * Expand (a, b, n) into the full vertex list, clockwise, starting at a.
+     * out[0] === a and out[1] === b exactly; the rest are derived.
+     */
+    vertices(a, b, n) {
+        this.validate({ a, b, n });
+        const c = this.circumcenter(a, b, n);
+        const R = this.circumradius(a, b, n);
+        const a0 = Math.atan2(a.y - c.y, a.x - c.x);
+        const step = (-2 * PI) / n;
+        const out = [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
+        for (let k = 2; k < n; k++) {
+            const t = a0 + step * k;
+            out.push({ x: c.x + R * Math.cos(t), y: c.y + R * Math.sin(t) });
+        }
+        return out;
+    }
+    /** Axis-aligned bounding box of a vertex set. */
+    bbox(verts) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const v of verts) {
+            if (v.x < minX)
+                minX = v.x;
+            if (v.x > maxX)
+                maxX = v.x;
+            if (v.y < minY)
+                minY = v.y;
+            if (v.y > maxY)
+                maxY = v.y;
+        }
+        return { minX, minY, maxX, maxY };
+    }
+    /**
+     * Positive-area overlap test between two convex polygons via the
+     * Separating Axis Theorem. Touching (or near-touching within eps)
+     * along any separating axis returns false.
+     */
+    overlap(vertsA, vertsB) {
+        return this.sat(vertsA, vertsB) && this.sat(vertsB, vertsA);
+    }
+    /** True iff p is strictly inside the polygon (boundary excluded). */
+    containsPoint(p, verts) {
+        const m = verts.length;
+        for (let i = 0; i < m; i++) {
+            const v = verts[i];
+            const w = verts[(i + 1) % m];
+            const ex = w.x - v.x;
+            const ey = w.y - v.y;
+            const px = p.x - v.x;
+            const py = p.y - v.y;
+            // clockwise polygon: interior is right of each edge => cross < -eps
+            const cross = ex * py - ey * px;
+            if (cross > -this.eps)
+                return false;
+        }
+        return true;
+    }
+    /** Area of the regular polygon described by (a, b, n). */
+    area(a, b, n) {
+        const s = Math.hypot(b.x - a.x, b.y - a.y);
+        return (n * s * s) / (4 * Math.tan(PI / n));
+    }
+    /** Perimeter of the regular polygon described by (a, b, n). */
+    perimeter(a, b, n) {
+        return n * Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    /**
+     * One-sided SAT check: for every edge normal of A, the projection
+     * intervals of A and B must overlap by more than eps.
+     */
+    sat(A, B) {
+        const eps = this.eps;
+        const m = A.length;
+        for (let i = 0; i < m; i++) {
+            const p = A[i];
+            const q = A[(i + 1) % m];
+            let ax = q.y - p.y;
+            let ay = -(q.x - p.x);
+            const len = Math.hypot(ax, ay);
+            if (len === 0)
+                continue; // degenerate edge (should not happen post-validate)
+            ax /= len;
+            ay /= len;
+            let minA = Infinity;
+            let maxA = -Infinity;
+            for (const v of A) {
+                const t = v.x * ax + v.y * ay;
+                if (t < minA)
+                    minA = t;
+                if (t > maxA)
+                    maxA = t;
+            }
+            let minB = Infinity;
+            let maxB = -Infinity;
+            for (const v of B) {
+                const t = v.x * ax + v.y * ay;
+                if (t < minB)
+                    minB = t;
+                if (t > maxB)
+                    maxB = t;
+            }
+            if (Math.min(maxA, maxB) - Math.max(minA, minB) <= eps)
+                return false;
+        }
+        return true;
+    }
+}
+//# sourceMappingURL=euclidean.js.map
+/** id of a polygon that is not attached to any PolygonSet. */
+const UNATTACHED_ID = -1;
+/**
+ * A concrete polygon: the compact spec plus its expanded vertices and
+ * bounding box, computed once at construction by the active geometry,
+ * and two mutable index attributes:
+ *
+ *  - direction: which edge is "active". 0 is the encoding edge
+ *    (vertices[0] -> vertices[1]); each +1 steps to the next clockwise
+ *    edge. Equivalent modulo the number of sides (n == sides === 0).
+ *    Defaults to spec.n / 2 when n is even, Math.floor(spec.n / 2) + 1
+ *    when n is odd (the edge opposite the encoding edge).
+ *  - colour: index into TD_COLOURS, wrapping modulo TD_COLOUR_COUNT.
+ *  - leaveTrail: whether tileDrive instructions persist the polygon
+ *    into the PolygonSet (default true; see tileDrive.ts).
+ */
+class RegularPolygon {
+    id;
+    spec;
+    geometry;
+    vertices;
+    bbox;
+    _direction;
+    _colour;
+    /**
+     * tileDrive flag: when true, digit and colour instructions persist
+     * the polygon into the PolygonSet; when false they only affect the
+     * current polygon. Mutable, inherited by grown children.
+     */
+    leaveTrail;
+    constructor(id, spec, geometry, attrs = {}) {
+        this.id = id;
+        this.spec = spec;
+        this.geometry = geometry;
+        this.vertices = geometry.vertices(spec.a, spec.b, spec.n);
+        this.bbox = geometry.bbox(this.vertices);
+        const defaultDirection = spec.n % 2 === 0 ? spec.n / 2 : Math.floor(spec.n / 2) + 1;
+        this._direction = wrapIndex(attrs.direction ?? defaultDirection, spec.n);
+        this._colour = wrapIndex(attrs.colour ?? 0, TD_COLOUR_COUNT);
+        this.leaveTrail = attrs.leaveTrail ?? true;
+    }
+    get n() {
+        return this.spec.n;
+    }
+    /** Active edge index in [0, n). */
+    get direction() {
+        return this._direction;
+    }
+    set direction(d) {
+        this._direction = wrapIndex(d, this.n);
+    }
+    /** Colour index into TD_COLOURS, in [0, TD_COLOUR_COUNT). */
+    get colour() {
+        return this._colour;
+    }
+    set colour(c) {
+        this._colour = wrapIndex(c, TD_COLOUR_COUNT);
+    }
+    /** The active directed edge (from, to) given by `direction`. */
+    edge() {
+        const m = this.n;
+        return [
+            this.vertices[this._direction],
+            this.vertices[(this._direction + 1) % m],
+        ];
+    }
+    /** Step the active edge one position clockwise (wraps). */
+    right() {
+        this._direction = (this._direction + 1) % this.n;
+    }
+    /** Step the active edge one position counter-clockwise (wraps). */
+    left() {
+        this._direction = (this._direction - 1 + this.n) % this.n;
+    }
+    /** Set the colour index (wraps modulo TD_COLOUR_COUNT). */
+    changeColour(c) {
+        this._colour = wrapIndex(c, TD_COLOUR_COUNT);
+    }
+    /** Colour index + 1, wrapping past the end of TD_COLOURS. */
+    upColour() {
+        this._colour = (this._colour + 1) % TD_COLOUR_COUNT;
+    }
+    /** Colour index - 1, wrapping before the start of TD_COLOURS. */
+    downColour() {
+        this._colour = (this._colour + TD_COLOUR_COUNT - 1) % TD_COLOUR_COUNT;
+    }
+    /** Positive-area overlap against another polygon. */
+    overlaps(other) {
+        return this.geometry.overlap(this.vertices, other.vertices);
+    }
+    /**
+     * Build a new polygon on rp's ACTIVE EDGE, traversed in reverse, with
+     * ns sides. Reversing the clockwise edge makes the new polygon grow
+     * outward from rp across that edge. The new polygon carries the same
+     * colour, starts at direction 0, and is unattached (id === -1); pass
+     * it to PolygonSet.addPolygon() to store it.
+     */
+    static create(rp, ns) {
+        const [from, to] = rp.edge();
+        const spec = { a: to, b: from, n: ns };
+        return new RegularPolygon(UNATTACHED_ID, spec, rp.geometry, { direction: 0, colour: rp.colour });
+    }
+    toString() {
+        return `RegularPolygon#${this.id} (n=${this.spec.n}, dir=${this._direction}, colour=${this._colour}, trail=${this.leaveTrail})`;
+    }
+}
+//# sourceMappingURL=polygon.js.map
+/**
+ * Default spatial index: an R-tree backed by rbush.
+ * Items carry their bbox fields inline so rbush can index them directly.
+ */
+class RTreeIndex {
+    tree;
+    constructor(maxEntries = 9) {
+        this.tree = new RBush(maxEntries);
+    }
+    insert(item) {
+        this.tree.insert(item);
+    }
+    remove(item) {
+        this.tree.remove(item);
+    }
+    search(box) {
+        return this.tree.search(box);
+    }
+    load(items) {
+        this.tree.load(items);
+    }
+    clear() {
+        this.tree.clear();
+    }
+    get all() {
+        return this.tree.all();
+    }
+}
+/**
+ * A mutable collection of regular polygons with fast overlap queries.
+ *
+ * Usage:
+ *   const set = new PolygonSet(new EuclideanGeometry());
+ *   set.add({ a: {x:0,y:0}, b: {x:1,y:0}, n: 4 });
+ *   set.overlapsAny({ a: {x:0.5,y:0}, b: {x:1.5,y:0}, n: 3 }); // true
+ *   set.findOverlapping(spec);                                  // [poly, ...]
+ */
+class PolygonSet {
+    geometry;
+    index;
+    items = new Map();
+    nextId = 1;
+    constructor(geometry, options = {}) {
+        this.geometry = geometry;
+        this.index =
+            options.index ?? new RTreeIndex(options.maxEntries ?? 9);
+    }
+    /** Number of stored polygons. */
+    get size() {
+        return this.items.size;
+    }
+    /** The active geometry implementation. */
+    get geom() {
+        return this.geometry;
+    }
+    /**
+     * Add a polygon from its compact encoding (directed edge a -> b,
+     * clockwise, plus side count n) and optional initial direction/colour
+     * attributes. Returns the created polygon.
+     * Throws InvalidPolygonError for degenerate specs.
+     */
+    add(spec, attrs = {}) {
+        const polygon = new RegularPolygon(this.nextId++, spec, this.geometry, attrs);
+        this.register(polygon);
+        return polygon;
+    }
+    /**
+     * Attach an externally created polygon (e.g. from RegularPolygon.create,
+     * whose id is UNATTACHED_ID): it is copied with a fresh id, keeping its
+     * spec, direction, and colour, then indexed. Returns the stored copy.
+     */
+    addPolygon(poly) {
+        const attached = new RegularPolygon(this.nextId++, poly.spec, this.geometry, {
+            direction: poly.direction,
+            colour: poly.colour,
+            leaveTrail: poly.leaveTrail,
+        });
+        this.register(attached);
+        return attached;
+    }
+    register(polygon) {
+        const item = {
+            minX: polygon.bbox.minX,
+            minY: polygon.bbox.minY,
+            maxX: polygon.bbox.maxX,
+            maxY: polygon.bbox.maxY,
+            polygon,
+        };
+        this.items.set(polygon.id, item);
+        this.index.insert(item);
+    }
+    addMany(specs) {
+        return specs.map((s) => this.add(s));
+    }
+    /**
+     * Re-register an existing polygon instance under its original id (used
+     * to undo removals). Throws if the id is already occupied.
+     */
+    restore(poly) {
+        if (this.items.has(poly.id)) {
+            throw new Error(`id ${poly.id} is already in the set`);
+        }
+        if (poly.id >= this.nextId)
+            this.nextId = poly.id + 1;
+        this.register(poly);
+        return poly;
+    }
+    /** Remove a polygon by id. Returns false if not present. */
+    remove(id) {
+        const item = this.items.get(id);
+        if (!item)
+            return false;
+        this.items.delete(id);
+        this.index.remove(item);
+        return true;
+    }
+    has(id) {
+        return this.items.has(id);
+    }
+    get(id) {
+        return this.items.get(id)?.polygon;
+    }
+    /** All stored polygons, in insertion order. */
+    list() {
+        return [...this.items.values()].map((i) => i.polygon);
+    }
+    *[Symbol.iterator]() {
+        for (const item of this.items.values())
+            yield item.polygon;
+    }
+    /**
+     * True iff a polygon with this encoding overlaps any stored polygon
+     * (positive-area intersection; mere touching does not count).
+     */
+    overlapsAny(spec) {
+        const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
+        const box = this.geometry.bbox(verts);
+        for (const item of this.index.search(box)) {
+            if (this.geometry.overlap(verts, item.polygon.vertices))
+                return true;
+        }
+        return false;
+    }
+    /** All stored polygons overlapping the given encoding. */
+    findOverlapping(spec) {
+        const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
+        const box = this.geometry.bbox(verts);
+        const out = [];
+        for (const item of this.index.search(box)) {
+            if (this.geometry.overlap(verts, item.polygon.vertices))
+                out.push(item.polygon);
+        }
+        return out;
+    }
+    /** All ids of stored polygons overlapping the given encoding. */
+    findOverlappingIds(spec) {
+        return this.findOverlapping(spec).map((p) => p.id);
+    }
+    /**
+     * Every overlapping pair among the stored polygons, as [lowerId, higherId].
+     * Uses the index for candidate generation, so it stays near-linear for
+     * sparse sets.
+     */
+    allOverlappingPairs() {
+        const pairs = [];
+        for (const item of this.items.values()) {
+            for (const cand of this.index.search(item)) {
+                if (cand.polygon.id <= item.polygon.id)
+                    continue;
+                if (this.geometry.overlap(item.polygon.vertices, cand.polygon.vertices)) {
+                    pairs.push([item.polygon, cand.polygon]);
+                }
+            }
+        }
+        return pairs;
+    }
+    /** Remove everything. Ids restart from 1. */
+    clear() {
+        this.items.clear();
+        this.index.clear();
+        this.nextId = 1;
+    }
+    /** Export all specs (for serialization / re-import). */
+    toSpecs() {
+        return this.list().map((p) => p.spec);
+    }
+    /**
+     * Export all polygons as records: spec plus current direction and
+     * colour. Round-trips with loadRecords().
+     */
+    toRecords() {
+        return this.list().map((p) => ({
+            spec: p.spec,
+            direction: p.direction,
+            colour: p.colour,
+        }));
+    }
+    /**
+     * Replace the set's contents with the given records. Ids are
+     * regenerated (1..n in record order); specs are re-validated, so an
+     * invalid record throws and leaves the set untouched (validation runs
+     * per record before clearing).
+     */
+    loadRecords(records) {
+        // Validate first: construction expands vertices, which throws on
+        // degenerate specs, before anything is cleared.
+        const staged = records.map((r) => {
+            const verts = this.geometry.vertices(r.spec.a, r.spec.b, r.spec.n);
+            return { record: r, verts };
+        });
+        this.clear();
+        for (const { record } of staged) {
+            this.add(record.spec, {
+                direction: record.direction,
+                colour: record.colour,
+            });
+        }
+    }
+}
+//# sourceMappingURL=polygonSet.js.map
+/** Error for malformed tileDrive scripts. */
+class TileDriveError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "TileDriveError";
+    }
+}
+/**
+ * The bank: 26 program strings, one per letter A-Z (index 0 = "A").
+ * "xL" stores the history of the current script into bank L (and erases
+ * the set); "vL" executes bank L's contents inline.
+ */
+const bank = new Array(26).fill("");
+/** Clear all 26 bank slots. */
+function resetBank() {
+    bank.fill("");
+}
+/**
+ * Core instruction table: each digit character maps to the side count
+ * of the polygon it creates. "2" creates the empty polygon (a line).
+ */
+const SIDES_BY_INSTRUCTION = {
+    "2": 2, // line / empty polygon
+    "3": 3, // triangle
+    "4": 4, // square
+    "5": 5, // pentagon
+    "6": 6, // hexagon
+    "7": 7, // heptagon
+    "8": 8, // octagon
+    "9": 9, // nonagon
+    "0": 10, // decagon
+    "1": 11, // hendecagon
+};
+/**
+ * The default "current": the empty polygon (n = 2) spanning the line
+ * (0.5, 0) -> (-0.5, 0). Unattached (id === UNATTACHED_ID).
+ */
+function defaultCurrent(geometry = new EuclideanGeometry()) {
+    return new RegularPolygon(UNATTACHED_ID, { a: { x: 0.5, y: 0 }, b: { x: -0.5, y: 0 }, n: 2 }, geometry);
+}
+/**
+ * Persist `poly` into `set`: delete every stored polygon it overlaps
+ * (deletions recorded first), then store a copy. Returns the stored
+ * copy, which becomes the new current.
+ */
+function persist(poly, set, updates) {
+    for (const victim of set.findOverlapping(poly.spec)) {
+        updates.push({ kind: "remove", polygon: victim });
+        set.remove(victim.id);
+    }
+    const stored = set.addPolygon(poly);
+    updates.push({ kind: "add", polygon: stored });
+    return stored;
+}
+/**
+ * Run a tileDrive script, mutating `set`, starting from `current`.
+ *
+ * Language (single characters):
+ *  - "3".."9", "0", "1": create the regular polygon with 3..9, 10, 11
+ *    sides on the current polygon's ACTIVE EDGE, traversed in reverse
+ *    (so the new polygon grows outward across that edge), carrying the
+ *    current colour and leaveTrail. Its active edge defaults to the one
+ *    opposite the shared edge, so consecutive digits march outward. The
+ *    new polygon becomes "current"; if leaveTrail is set it is also
+ *    added to the set — after deleting any stored polygons it overlaps
+ *    (deletions precede the addition in the update list). With
+ *    leaveTrail cleared it only affects the current polygon.
+ *  - "2": same, but creates the empty polygon (a line).
+ *  - "<" / ">": rotate the current polygon's direction left
+ *    (counter-clockwise) / right (clockwise) by one edge.
+ *    "," and "." are accepted as aliases (unshifted keys).
+ *    Adjacent opposite pairs "<>" and "><" cancel: they leave no
+ *    trace in history, banks, or the update list.
+ *  - "r","o","y","g","l","b","p","i","a","k": set the current colour
+ *    index (red, orange, yellow, green, olive, blue, purple, pink,
+ *    light-grey, dark-grey). If leaveTrail is set, the current polygon
+ *    is also persisted: its old overlapping copy is deleted and the
+ *    re-coloured version added (so a recolour of a stored polygon
+ *    appears in the updates as remove-then-add).
+ *  - "t": toggle the current polygon's leaveTrail (inherited by
+ *    polygons grown from it). Default true.
+ *  - "{": save the current polygon (position, direction, colour,
+ *    trail) on a stack; "}": restore it. Growth inside the braces
+ *    branches from the saved polygon and resumes from it afterwards;
+ *    polygons created inside stay in the set.
+ *  - "vA".."vZ": execute the stored program in that bank slot inline.
+ *  - "xA".."xZ": erase the PolygonSet (every polygon recorded as a
+ *    removal), store the history of the instructions that produced
+ *    its current contents into that bank slot, and reset the current
+ *    polygon to a fresh copy of the initial one (for defaultCurrent(),
+ *    the empty polygon centered on (0,0)).
+ *  - "[...]": an anonymous bank — the enclosed program is spliced in
+ *    and executed once at that position.
+ *  - "+NR": append bank R to the execution program N times, where N is
+ *    a base-36 digit (0-9, then a=10 .. z=35). "+7A" runs bank A seven
+ *    times; "+cB" runs bank B twelve. The target may instead be an
+ *    anonymous block: "+5[4o5b]" splices "4o5b" five times.
+ *
+ * Splicing happens at the current position, so the captured history
+ * (what "x" stores) reflects the instructions as they actually ran.
+ *
+ * Whitespace (space, tab, newline) between instructions is ignored.
+ *
+ * Every performed effect is recorded as a reversible Update and also
+ * returned. Rotations of unattached polygons (e.g. the default current
+ * before any digit) are not recorded: they have no effect on the set.
+ */
+/** Upper bound on total spliced instructions, guarding runaway recursion. */
+const MAX_EXPANSION = 1_000_000;
+/** Index of the ']' matching the '[' at `start` (depth-aware). */
+function findBlockEnd(prog, start) {
+    let d = 0;
+    for (let j = start; j < prog.length; j++) {
+        if (prog[j] === "[")
+            d++;
+        else if (prog[j] === "]") {
+            d--;
+            if (d === 0)
+                return j;
+        }
+    }
+    throw new TileDriveError("unmatched '['");
+}
+function execute(current, script, set) {
+    // ',' and '.' are the unshifted forms of '<' and '>': accept them as
+    // left/right rotation instructions.
+    script = script.replace(/,/g, "<").replace(/\./g, ">");
+    // Validate brace balance before mutating anything.
+    let depth = 0;
+    for (const ch of script) {
+        if (ch === "{")
+            depth++;
+        else if (ch === "}") {
+            depth--;
+            if (depth < 0)
+                throw new TileDriveError("unmatched '}'");
+        }
+    }
+    if (depth !== 0)
+        throw new TileDriveError("unmatched '{'");
+    const stack = [];
+    const updates = [];
+    let cur = current;
+    let history = "";
+    let spliced = 0;
+    // A rotation's update is held pending until we know the next
+    // instruction does not cancel it ("<>" / "><" are net-zero pairs).
+    let pendingRotate = null;
+    const flushRotate = () => {
+        if (pendingRotate) {
+            updates.push(pendingRotate);
+            pendingRotate = null;
+        }
+    };
+    // Snapshot of the initial current polygon: "x" resets the turtle to it.
+    const initial = {
+        spec: current.spec,
+        geometry: current.geometry,
+        direction: current.direction,
+        colour: current.colour,
+        leaveTrail: current.leaveTrail,
+    };
+    // The execution program is a mutable character array: v / + / [ ]
+    // splice program text in at the current position, and the history
+    // accumulates from the instructions as they actually run.
+    const prog = script.split("");
+    for (let i = 0; i < prog.length; i++) {
+        const ch = prog[i];
+        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+            continue;
+        }
+        if (ch === "{") {
+            flushRotate();
+            history += ch;
+            stack.push({
+                poly: cur,
+                direction: cur.direction,
+                colour: cur.colour,
+                leaveTrail: cur.leaveTrail,
+            });
+            continue;
+        }
+        if (ch === "}") {
+            flushRotate();
+            history += ch;
+            const s = stack.pop();
+            s.poly.direction = s.direction;
+            s.poly.colour = s.colour;
+            s.poly.leaveTrail = s.leaveTrail;
+            cur = s.poly;
+            continue;
+        }
+        if (ch === "[") {
+            // Anonymous bank: splice its contents in, executing them once.
+            const end = findBlockEnd(prog, i);
+            const content = prog.slice(i + 1, end);
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i, end - i + 1, ...content);
+            i--; // reprocess this position, now holding the contents
+            continue;
+        }
+        if (ch === "v") {
+            const letter = prog[++i];
+            if (letter === undefined || letter < "A" || letter > "Z") {
+                throw new TileDriveError("'v' must be followed by a bank letter A-Z");
+            }
+            const content = bank[letter.charCodeAt(0) - 65].split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, 0, ...content);
+            continue;
+        }
+        if (ch === "+") {
+            const digitChar = prog[++i];
+            const reps = digitChar !== undefined && /[0-9a-z]/i.test(digitChar)
+                ? parseInt(digitChar, 36)
+                : NaN;
+            if (Number.isNaN(reps)) {
+                throw new TileDriveError("'+' must be followed by a base-36 repetition count (0-9, a-z)");
+            }
+            const target = prog[++i];
+            let content;
+            if (target === "[") {
+                const end = findBlockEnd(prog, i);
+                content = prog.slice(i + 1, end);
+                prog.splice(i, end - i + 1); // drop the block token
+                i--; // position now starts the spliced repetitions
+            }
+            else if (target !== undefined && target >= "A" && target <= "Z") {
+                content = bank[target.charCodeAt(0) - 65].split("");
+            }
+            else {
+                throw new TileDriveError("'+N' must be followed by a bank letter A-Z or a [block]");
+            }
+            spliced += content.length * reps;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            const copies = [];
+            for (let r = 0; r < reps; r++)
+                copies.push(...content);
+            prog.splice(i + 1, 0, ...copies);
+            continue;
+        }
+        if (ch === "x") {
+            flushRotate();
+            const letter = prog[++i];
+            if (letter === undefined || letter < "A" || letter > "Z") {
+                throw new TileDriveError("'x' must be followed by a bank letter A-Z");
+            }
+            bank[letter.charCodeAt(0) - 65] = history;
+            for (const poly of set.list()) {
+                updates.push({ kind: "remove", polygon: poly });
+                set.remove(poly.id);
+            }
+            history = "";
+            // Reset the turtle to the initial current polygon: a fresh,
+            // unattached copy of it (for defaultCurrent(), the empty polygon
+            // centered on (0,0)).
+            cur = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            continue;
+        }
+        if (ch === "<" || ch === ">") {
+            const prev = history[history.length - 1];
+            if ((ch === ">" && prev === "<") || (ch === "<" && prev === ">")) {
+                // Net-zero pair: undo the rotation on cur, drop the previous
+                // rotation from history, and discard its pending update. The
+                // pair leaves no trace in history, banks, or updates.
+                if (ch === ">")
+                    cur.right();
+                else
+                    cur.left();
+                history = history.slice(0, -1);
+                pendingRotate = null;
+                continue;
+            }
+            flushRotate();
+            const from = cur.direction;
+            if (ch === "<")
+                cur.left();
+            else
+                cur.right();
+            const to = cur.direction;
+            history += ch;
+            pendingRotate =
+                cur.id !== UNATTACHED_ID && from !== to
+                    ? { kind: "rotate", id: cur.id, from, to }
+                    : null;
+            continue;
+        }
+        if (ch === "t") {
+            flushRotate();
+            history += ch;
+            cur.leaveTrail = !cur.leaveTrail;
+            continue;
+        }
+        const colourIndex = COLOUR_BY_INSTRUCTION[ch];
+        if (colourIndex !== undefined) {
+            flushRotate();
+            history += ch;
+            cur.changeColour(colourIndex);
+            if (cur.leaveTrail)
+                cur = persist(cur, set, updates);
+            continue;
+        }
+        const ns = SIDES_BY_INSTRUCTION[ch];
+        if (ns === undefined) {
+            throw new TileDriveError(`unknown instruction '${ch}'`);
+        }
+        flushRotate();
+        history += ch;
+        // Grow on the active edge, traversed in reverse.
+        const [from, to] = cur.edge();
+        const spec = { a: to, b: from, n: ns };
+        const grown = new RegularPolygon(UNATTACHED_ID, spec, cur.geometry, {
+            colour: cur.colour,
+            leaveTrail: cur.leaveTrail,
+            // direction omitted: defaults to the edge opposite the shared one
+        });
+        if (grown.leaveTrail)
+            cur = persist(grown, set, updates);
+        else
+            cur = grown;
+    }
+    flushRotate();
+    return { current: cur, updates };
+}
+/**
+ * Reverse a list of updates from execute(), restoring the set's prior
+ * state (applied in reverse order). Note: the caller's "current"
+ * variable still points at whatever execute() left; polygons removed
+ * and restored keep their original ids and attributes.
+ */
+function undo(set, updates) {
+    for (let i = updates.length - 1; i >= 0; i--) {
+        const u = updates[i];
+        switch (u.kind) {
+            case "add":
+                set.remove(u.polygon.id);
+                break;
+            case "remove":
+                set.restore(u.polygon);
+                break;
+            case "rotate": {
+                const poly = set.get(u.id);
+                if (poly)
+                    poly.direction = u.from;
+                break;
+            }
+        }
+    }
+}
+/** Convenience: execute starting from defaultCurrent() on a Euclidean set. */
+function run(script, set, current = defaultCurrent()) {
+    return execute(current, script, set);
+}
+function cssColour(index) {
+    const c = TD_COLOURS[((index % 10) + 10) % 10];
+    return `rgb(${c.r},${c.g},${c.b})`;
+}
+function unionBox(boxes) {
+    if (boxes.length === 0)
+        return null;
+    let b = { ...boxes[0] };
+    for (const x of boxes.slice(1)) {
+        b = {
+            minX: Math.min(b.minX, x.minX),
+            minY: Math.min(b.minY, x.minY),
+            maxX: Math.max(b.maxX, x.maxX),
+            maxY: Math.max(b.maxY, x.maxY),
+        };
+    }
+    return b;
+}
+function makeView(set, current, opts) {
+    const scale = opts.scale ?? 100;
+    const padding = opts.padding ?? 8;
+    const boxes = set.list().map((p) => p.bbox);
+    if (current)
+        boxes.push(current.bbox);
+    if (opts.seed)
+        boxes.push(opts.seed.bbox);
+    const content = unionBox(boxes) ?? { minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 };
+    const w = opts.width ?? Math.round((content.maxX - content.minX) * scale) + 2 * padding;
+    const h = opts.height ?? Math.round((content.maxY - content.minY) * scale) + 2 * padding;
+    return {
+        minX: content.minX,
+        minY: content.minY,
+        maxY: content.maxY,
+        scale,
+        width: w,
+        height: h,
+        padding,
+        flipY: opts.flipY ?? true,
+    };
+}
+function tx(view, x) {
+    return (x - view.minX) * view.scale + view.padding;
+}
+function ty(view, y) {
+    const s = view.flipY ? view.maxY - y : y - view.minY;
+    return s * view.scale + view.padding;
+}
+const fmt = (n) => {
+    const r = Math.round(n * 1000) / 1000;
+    return Object.is(r, -0) ? "0" : String(r);
+};
+/**
+ * Render a PolygonSet (and optionally its current polygon) onto a
+ * canvas-like 2D context. Tiles are filled from TD_COLOURS; the current
+ * polygon is outlined and its active edge highlighted. A seed polygon
+ * (e.g. the initial current from defaultCurrent()) is drawn last, as a
+ * bold dashed outline on top of everything, when provided via opts.seed.
+ */
+function drawToCanvas(ctx, set, current, opts = {}) {
+    const view = makeView(set, current, opts);
+    if (ctx.fillRect) {
+        ctx.fillStyle = opts.background ?? "#ffffff";
+        ctx.fillRect(0, 0, view.width, view.height);
+    }
+    const tracePolygon = (poly) => {
+        ctx.beginPath();
+        const vs = poly.vertices;
+        ctx.moveTo(tx(view, vs[0].x), ty(view, vs[0].y));
+        for (let i = 1; i < vs.length; i++) {
+            ctx.lineTo(tx(view, vs[i].x), ty(view, vs[i].y));
+        }
+        if (poly.n > 2)
+            ctx.closePath();
+    };
+    for (const poly of set) {
+        tracePolygon(poly);
+        if (poly.n === 2) {
+            ctx.strokeStyle = cssColour(poly.colour);
+            ctx.lineWidth = opts.tileLineWidth ?? 2;
+            ctx.stroke();
+        }
+        else {
+            ctx.fillStyle = cssColour(poly.colour);
+            ctx.fill();
+            ctx.strokeStyle = opts.tileStroke ?? "rgba(0,0,0,0.25)";
+            ctx.lineWidth = opts.tileLineWidth ?? 2;
+            ctx.stroke();
+        }
+    }
+    if (current) {
+        tracePolygon(current);
+        ctx.strokeStyle = opts.currentStroke ?? "#111111";
+        ctx.lineWidth = opts.currentLineWidth ?? 3;
+        ctx.stroke();
+        if (opts.showActiveEdge ?? true) {
+            const [from, to] = current.edge();
+            ctx.beginPath();
+            ctx.moveTo(tx(view, from.x), ty(view, from.y));
+            ctx.lineTo(tx(view, to.x), ty(view, to.y));
+            ctx.strokeStyle = opts.activeEdgeStroke ?? "#e11d48";
+            ctx.lineWidth = opts.activeEdgeLineWidth ?? 4;
+            ctx.stroke();
+        }
+    }
+    if (opts.seed) {
+        tracePolygon(opts.seed);
+        if (ctx.setLineDash)
+            ctx.setLineDash(opts.seedDash ?? [8, 5]);
+        ctx.strokeStyle = opts.seedStroke ?? "#000000";
+        ctx.lineWidth = opts.seedLineWidth ?? 3;
+        ctx.stroke();
+        if (ctx.setLineDash)
+            ctx.setLineDash([]);
+    }
+}
+/**
+ * Render a PolygonSet (and optionally its current polygon) as a
+ * standalone SVG document string. Same visual conventions as
+ * drawToCanvas (including the opts.seed dashed outline); returns the
+ * markup, touching no DOM.
+ */
+function toSVG(set, current, opts = {}) {
+    const view = makeView(set, current, opts);
+    const parts = [];
+    parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${view.width}" height="${view.height}" viewBox="0 0 ${view.width} ${view.height}">`);
+    parts.push(`<rect width="100%" height="100%" fill="${opts.background ?? "#ffffff"}"/>`);
+    for (const poly of set) {
+        const pts = poly.vertices
+            .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+            .join(" ");
+        const colour = cssColour(poly.colour);
+        if (poly.n === 2) {
+            parts.push(`<polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="${opts.tileLineWidth ?? 2}"/>`);
+        }
+        else {
+            parts.push(`<polygon points="${pts}" fill="${colour}" stroke="${opts.tileStroke ?? "rgba(0,0,0,0.25)"}" stroke-width="${opts.tileLineWidth ?? 2}"/>`);
+        }
+    }
+    if (current) {
+        const pts = current.vertices
+            .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+            .join(" ");
+        parts.push(`<polygon points="${pts}" fill="none" stroke="${opts.currentStroke ?? "#111111"}" stroke-width="${opts.currentLineWidth ?? 3}"/>`);
+        if (opts.showActiveEdge ?? true) {
+            const [from, to] = current.edge();
+            parts.push(`<line x1="${fmt(tx(view, from.x))}" y1="${fmt(ty(view, from.y))}" x2="${fmt(tx(view, to.x))}" y2="${fmt(ty(view, to.y))}" stroke="${opts.activeEdgeStroke ?? "#e11d48"}" stroke-width="${opts.activeEdgeLineWidth ?? 4}"/>`);
+        }
+    }
+    if (opts.seed) {
+        const pts = opts.seed.vertices
+            .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+            .join(" ");
+        const tag = opts.seed.n === 2 ? "polyline" : "polygon";
+        parts.push(`<${tag} points="${pts}" fill="none" stroke="${opts.seedStroke ?? "#000000"}" stroke-width="${opts.seedLineWidth ?? 3}" stroke-dasharray="${(opts.seedDash ?? [8, 5]).join(",")}" stroke-linecap="round"/>`);
+    }
+    parts.push("</svg>");
+    return parts.join("\n");
+}
+//# sourceMappingURL=tileDrive.js.map
+globalThis.TDAI = {
+    InvalidPolygonError,
+    EuclideanGeometry,
+    TD_COLOURS,
+    TD_COLOUR_COUNT,
+    COLOUR_BY_INSTRUCTION,
+    wrapIndex,
+    RegularPolygon,
+    UNATTACHED_ID,
+    PolygonSet,
+    RTreeIndex,
+    execute,
+    undo,
+    run,
+    defaultCurrent,
+    drawToCanvas,
+    toSVG,
+    TileDriveError,
+    SIDES_BY_INSTRUCTION,
+    bank,
+    resetBank,
+  };
+})();
+</script>
+<script>
+(function () {
+  const T = globalThis.TDAI;
+  const ta = document.getElementById("script");
+  const btn = document.getElementById("run");
+  const stats = document.getElementById("stats");
+  const viewport = document.getElementById("viewport");
+
+  function run() {
+    const script = ta.value;
+    stats.classList.remove("error");
+    T.resetBank();
+    try {
+      const set = new T.PolygonSet(new T.EuclideanGeometry());
+      const { current, updates } = T.execute(T.defaultCurrent(), script, set);
+      const counts = { add: 0, remove: 0, rotate: 0 };
+      for (const u of updates) counts[u.kind]++;
+      let svg = T.toSVG(set, current, { seed: T.defaultCurrent(), scale: 80 });
+      // let the SVG fill the viewport (viewBox keeps the aspect ratio)
+      svg = svg.replace('width="' + svg.match(/width="(\d+)"/)[1] + '"', 'width="100%"');
+      svg = svg.replace('height="' + svg.match(/height="(\d+)"/)[1] + '"', 'height="100%"');
+      viewport.innerHTML = svg;
+      const filledBanks = T.bank
+        .map((s, i) => (s ? String.fromCharCode(65 + i) : null))
+        .filter((x) => x !== null)
+        .join("");
+      stats.textContent =
+        'tiles: ' + set.size +
+        ' | adds: ' + counts.add +
+        ' | deletes: ' + counts.remove +
+        ' | rotates: ' + counts.rotate +
+        ' | current: n=' + current.n + ' dir=' + current.direction +
+        ' colour=' + current.colour + ' trail=' + current.leaveTrail +
+        (filledBanks ? ' | banks filled: ' + filledBanks : '');
+    } catch (err) {
+      viewport.innerHTML = "";
+      stats.classList.add("error");
+      stats.textContent = "ERROR: " + (err && err.message ? err.message : String(err));
+    }
+  }
+
+  btn.addEventListener("click", run);
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run();
+  });
+  run();
+})();
+</script>
+</body>
+</html>

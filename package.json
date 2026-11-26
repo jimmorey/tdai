@@ -19,7 +19,8 @@
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
     "pretest": "npm run build",
     "test": "node --test dist/test/*.test.js",
-    "simple": "npm run build && node dist/test/simpleTests.js"
+    "simple": "npm run build && node dist/test/simpleTests.js",
+    "tester": "npm run build && node dist/test/buildTester.js"
   },
   "keywords": [
     "geometry",
