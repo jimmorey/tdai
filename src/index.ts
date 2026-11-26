@@ -33,6 +33,8 @@ export {
   toSVG,
   TileDriveError,
   SIDES_BY_INSTRUCTION,
+  bank,
+  resetBank,
 } from "./tileDrive.js";
 export type {
   Update,

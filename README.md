@@ -167,6 +167,24 @@ them exactly (ids, directions and colours included).
 | `<` / `>` | rotate the current polygon's direction left (CCW) / right (CW) by one edge |
 | `r` `o` `y` `g` `l` `b` `p` `i` `a` `k` | set the current colour to red, orange, yellow, green, olive, blue, purple, pink, light-grey, dark-grey |
 | `t` | toggle the current polygon's `leaveTrail` (inherited by everything grown from it; default **on**) |
+| `vA`–`vZ` | execute the program stored in bank slot A–Z inline |
+| `xA`–`xZ` | erase the PolygonSet (as reversible removals) and store the instruction history that produced its contents into bank slot A–Z |
+
+### The bank
+
+`bank` is an array of 26 strings (index 0 = `"A"`). `execute` tracks the
+instructions it has run since the start or the last `x`; `xL` saves that
+history into bank `L` and empties the set, `vL` replays bank `L` at the
+current position. Banks persist across calls (`resetBank()` clears them).
+
+```
+"55xA77vAvA"
+  55      two pentagons
+  xA      bank A = "55", set erased
+  77      two heptagons
+  vA vA   four pentagons (bank A replayed twice)
+→ set: 2 heptagons + 4 pentagons, bank A = "55"
+```
 
 Digits **and** colour instructions persist their result to the set only
 while `leaveTrail` is set; with the trail off they just move the current

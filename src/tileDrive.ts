@@ -13,6 +13,18 @@ export class TileDriveError extends Error {
 }
 
 /**
+ * The bank: 26 program strings, one per letter A-Z (index 0 = "A").
+ * "xL" stores the history of the current script into bank L (and erases
+ * the set); "vL" executes bank L's contents inline.
+ */
+export const bank: string[] = new Array(26).fill("");
+
+/** Clear all 26 bank slots. */
+export function resetBank(): void {
+  bank.fill("");
+}
+
+/**
  * Core instruction table: each digit character maps to the side count
  * of the polygon it creates. "2" creates the empty polygon (a line).
  */
@@ -99,6 +111,10 @@ function persist<P>(
  *    appears in the updates as remove-then-add).
  *  - "t": toggle the current polygon's leaveTrail (inherited by
  *    polygons grown from it). Default true.
+ *  - "vA".."vZ": execute the stored program in that bank slot inline.
+ *  - "xA".."xZ": erase the PolygonSet (every polygon recorded as a
+ *    removal) and store the history of the instructions that produced
+ *    its current contents into that bank slot.
  *
  * Every performed effect is recorded as a reversible Update and also
  * returned. Rotations of unattached polygons (e.g. the default current
@@ -111,9 +127,37 @@ export function execute<P>(
 ): TileResult<P> {
   const updates: Update<P>[] = [];
   let cur = current;
+  let history = "";
 
-  for (const ch of script) {
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i];
+
+    if (ch === "v" || ch === "x") {
+      const letter = script[++i];
+      if (letter === undefined || letter < "A" || letter > "Z") {
+        throw new TileDriveError(
+          `'${ch}' must be followed by a bank letter A-Z`,
+        );
+      }
+      const idx = letter.charCodeAt(0) - 65;
+      if (ch === "v") {
+        history += ch + letter;
+        const res = execute(cur, bank[idx], set);
+        cur = res.current;
+        updates.push(...res.updates);
+      } else {
+        bank[idx] = history;
+        for (const poly of set.list()) {
+          updates.push({ kind: "remove", polygon: poly });
+          set.remove(poly.id);
+        }
+        history = "";
+      }
+      continue;
+    }
+
     if (ch === "<" || ch === ">") {
+      history += ch;
       const from = cur.direction;
       if (ch === "<") cur.left();
       else cur.right();
@@ -125,12 +169,14 @@ export function execute<P>(
     }
 
     if (ch === "t") {
+      history += ch;
       cur.leaveTrail = !cur.leaveTrail;
       continue;
     }
 
     const colourIndex = COLOUR_BY_INSTRUCTION[ch];
     if (colourIndex !== undefined) {
+      history += ch;
       cur.changeColour(colourIndex);
       if (cur.leaveTrail) cur = persist(cur, set, updates);
       continue;
@@ -140,6 +186,7 @@ export function execute<P>(
     if (ns === undefined) {
       throw new TileDriveError(`unknown instruction '${ch}'`);
     }
+    history += ch;
 
     // Grow on the active edge, traversed in reverse.
     const [from, to] = cur.edge();

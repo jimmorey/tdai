@@ -4,7 +4,15 @@ import assert from "node:assert/strict";
 import { EuclideanGeometry } from "../src/euclidean.js";
 import { PolygonSet } from "../src/polygonSet.js";
 import { RegularPolygon, UNATTACHED_ID } from "../src/polygon.js";
-import { defaultCurrent, execute, undo, TileDriveError, type Update } from "../src/tileDrive.js";
+import {
+  defaultCurrent,
+  execute,
+  undo,
+  bank,
+  resetBank,
+  TileDriveError,
+  type Update,
+} from "../src/tileDrive.js";
 import type { Vec2 } from "../src/types.js";
 import type { PolygonRecord } from "../src/polygonSet.js";
 
@@ -294,5 +302,86 @@ describe("undo", () => {
     // restore() refuses ids already in use
     const p = set.add({ a: { x: 0, y: 1 }, b: { x: 1, y: 1 }, n: 4 });
     assert.throws(() => set.restore(p), /already in the set/);
+  });
+});
+
+describe("bank: v and x instructions", () => {
+  it("bank is 26 empty strings initially", () => {
+    resetBank();
+    assert.equal(bank.length, 26);
+    assert.ok(bank.every((s) => s === ""));
+  });
+
+  it("the spec example: '55xA77vAvA' -> 2 heptagons + 4 pentagons", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { updates } = execute(defaultCurrent(G), "55xA77vAvA", set);
+    assert.equal(bank[0], "55"); // bank A
+    assert.deepEqual(
+      set.list().map((p) => p.n),
+      [7, 7, 5, 5, 5, 5],
+    );
+    assert.deepEqual(
+      updates.map((u) => u.kind),
+      ["add", "add", "remove", "remove", "add", "add", "add", "add", "add", "add"],
+    );
+  });
+
+  it("xA erases the set as reversible removals", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { updates } = execute(defaultCurrent(G), "44xA", set);
+    assert.equal(set.size, 0);
+    assert.equal(bank[0], "44");
+    undo(set, updates.slice(2)); // rewind just the xA removals
+    assert.equal(set.size, 2);
+    undo(set, updates.slice(0, 2)); // and the original adds
+    assert.equal(set.size, 0);
+  });
+
+  it("v with an empty bank is a no-op", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { updates } = execute(defaultCurrent(G), "vC", set);
+    assert.equal(updates.length, 0);
+    assert.equal(set.size, 0);
+  });
+
+  it("bank persists across execute calls", () => {
+    resetBank();
+    const s1 = new PolygonSet(G);
+    execute(defaultCurrent(G), "33xA", s1);
+    const s2 = new PolygonSet(G);
+    execute(defaultCurrent(G), "vA", s2);
+    assert.deepEqual(s2.list().map((p) => p.n), [3, 3]);
+    assert.equal(bank[0], "33");
+  });
+
+  it("v/x must be followed by A-Z", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    assert.throws(() => execute(defaultCurrent(G), "v", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "x", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "v1", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "xa", set), TileDriveError);
+  });
+
+  it("history resets after x, so later x captures only new instructions", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "5xA6xB", set);
+    assert.equal(bank[0], "5");
+    assert.equal(bank[1], "6");
+  });
+
+  it("nested v inside a bank program works", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    // A = "44"; then vA replays it, "4" grows one more, xB captures "vA4"
+    // and clears; vB replays "vA4" -> 3 squares.
+    execute(defaultCurrent(G), "44xAvA4xBvB", set);
+    assert.equal(bank[0], "44");
+    assert.equal(bank[1], "vA4");
+    assert.equal(set.list().filter((p) => p.n === 4).length, 3);
   });
 });
