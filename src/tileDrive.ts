@@ -456,13 +456,13 @@ export function drawToCanvas(
     tracePolygon(poly);
     if (poly.n === 2) {
       ctx.strokeStyle = cssColour(poly.colour);
-      ctx.lineWidth = opts.tileLineWidth ?? 1;
+      ctx.lineWidth = opts.tileLineWidth ?? 2;
       ctx.stroke();
     } else {
       ctx.fillStyle = cssColour(poly.colour);
       ctx.fill();
       ctx.strokeStyle = opts.tileStroke ?? "rgba(0,0,0,0.25)";
-      ctx.lineWidth = opts.tileLineWidth ?? 1;
+      ctx.lineWidth = opts.tileLineWidth ?? 2;
       ctx.stroke();
     }
   }
@@ -521,11 +521,11 @@ export function toSVG(
     const colour = cssColour(poly.colour);
     if (poly.n === 2) {
       parts.push(
-        `<polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="${opts.tileLineWidth ?? 1}"/>`,
+        `<polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="${opts.tileLineWidth ?? 2}"/>`,
       );
     } else {
       parts.push(
-        `<polygon points="${pts}" fill="${colour}" stroke="${opts.tileStroke ?? "rgba(0,0,0,0.25)"}" stroke-width="${opts.tileLineWidth ?? 1}"/>`,
+        `<polygon points="${pts}" fill="${colour}" stroke="${opts.tileStroke ?? "rgba(0,0,0,0.25)"}" stroke-width="${opts.tileLineWidth ?? 2}"/>`,
       );
     }
   }
