@@ -169,7 +169,7 @@ them exactly (ids, directions and colours included).
 | `t` | toggle the current polygon's `leaveTrail` (inherited by everything grown from it; default **on**) |
 | `{` / `}` | save / restore the current polygon (position, direction, colour, trail): growth branches inside the braces and resumes from the saved polygon afterwards; polygons made inside stay in the set |
 | `vA`–`vZ` | execute the program stored in bank slot A–Z inline |
-| `xA`–`xZ` | erase the PolygonSet (as reversible removals) and store the instruction history that produced its contents into bank slot A–Z |
+| `xA`–`xZ` | erase the PolygonSet (as reversible removals), store the instruction history that produced its contents into bank slot A–Z, and reset the current polygon to a fresh copy of the initial one (the empty polygon centered on (0,0)) |
 | `[...]` | anonymous bank: the enclosed program is spliced in and executed once |
 | `+`N + target | repeat-target: `N` is a base-36 count (`0`–`9`, `a`=10 .. `z`=35); the target is a bank letter or a `[block]`. `+7A` appends bank A seven times; `+5[4o5b]` splices `4o5b` five times |
 
@@ -180,9 +180,11 @@ Whitespace between instructions is ignored; unmatched braces throw
 
 `bank` is an array of 26 strings (index 0 = `"A"`). `execute` tracks the
 instructions it has run since the start or the last `x`; `xL` saves that
-history into bank `L` and empties the set. `vL`, `[...]` and `+N...`
-splice program text into the execution at the current position, so a
-later `x` captures the *expanded* history. Banks persist across calls
+history into bank `L`, empties the set, and rewinds the turtle to the
+initial current polygon (a fresh copy — for `defaultCurrent()`, the
+empty polygon centered on (0,0)). `vL`, `[...]` and `+N...` splice
+program text into the execution at the current position, so a later `x`
+captures the *expanded* history. Banks persist across calls
 (`resetBank()` clears them).
 
 ```

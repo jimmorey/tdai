@@ -118,8 +118,10 @@ function persist<P>(
  *    polygons created inside stay in the set.
  *  - "vA".."vZ": execute the stored program in that bank slot inline.
  *  - "xA".."xZ": erase the PolygonSet (every polygon recorded as a
- *    removal) and store the history of the instructions that produced
- *    its current contents into that bank slot.
+ *    removal), store the history of the instructions that produced
+ *    its current contents into that bank slot, and reset the current
+ *    polygon to a fresh copy of the initial one (for defaultCurrent(),
+ *    the empty polygon centered on (0,0)).
  *  - "[...]": an anonymous bank — the enclosed program is spliced in
  *    and executed once at that position.
  *  - "+NR": append bank R to the execution program N times, where N is
@@ -183,6 +185,15 @@ export function execute<P>(
   let cur = current;
   let history = "";
   let spliced = 0;
+
+  // Snapshot of the initial current polygon: "x" resets the turtle to it.
+  const initial = {
+    spec: current.spec,
+    geometry: current.geometry,
+    direction: current.direction,
+    colour: current.colour,
+    leaveTrail: current.leaveTrail,
+  };
 
   // The execution program is a mutable character array: v / + / [ ]
   // splice program text in at the current position, and the history
@@ -290,6 +301,19 @@ export function execute<P>(
         set.remove(poly.id);
       }
       history = "";
+      // Reset the turtle to the initial current polygon: a fresh,
+      // unattached copy of it (for defaultCurrent(), the empty polygon
+      // centered on (0,0)).
+      cur = new RegularPolygon<P>(
+        UNATTACHED_ID,
+        initial.spec,
+        initial.geometry,
+        {
+          direction: initial.direction,
+          colour: initial.colour,
+          leaveTrail: initial.leaveTrail,
+        },
+      );
       continue;
     }
 

@@ -386,6 +386,33 @@ describe("bank: v and x instructions", () => {
     );
   });
 
+  it("x resets current to the initial empty polygon at the origin", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const r = execute(defaultCurrent(G), "55xA", set);
+    assert.equal(r.current.id, UNATTACHED_ID);
+    assert.equal(r.current.spec.n, 2);
+    assert.deepEqual(r.current.vertices.map((p) => [p.x, p.y]), [
+      [0.5, 0],
+      [-0.5, 0],
+    ]);
+    assert.equal(r.current.leaveTrail, true);
+    // growth after the reset resumes from the origin line, not the
+    // pentagon chain that x erased
+    const set2 = new PolygonSet(G);
+    const r2 = execute(defaultCurrent(G), "55xA5", set2);
+    assert.ok(Math.abs(r2.current.bbox.minY) < 1e-9, "pentagon sits on the seed line");
+  });
+
+  it("x reset restores initial colour and trail", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const start = defaultCurrent(G);
+    const r = execute(start, "5t5r5xA", set);
+    assert.equal(r.current.colour, 0); // back to the initial red
+    assert.equal(r.current.leaveTrail, true); // trail restored
+  });
+
   it("xA erases the set as reversible removals", () => {
     resetBank();
     const set = new PolygonSet(G);
