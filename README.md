@@ -257,9 +257,10 @@ const svg = toSVG(set, current, { background: "#222", seed: defaultCurrent() });
 `padding` (auto-fit by default), `background`, `flipY` (default true —
 world +y points up), `tileStroke`/`tileLineWidth`, `currentStroke`/
 `currentLineWidth`, `activeEdgeStroke`/`activeEdgeLineWidth`,
-`showActiveEdge`, and `seed` — the initial current polygon, drawn beneath
-the tiles as a dashed outline (`seedStroke`/`seedLineWidth`/`seedDash`,
-defaults `#888888`/2/`[6,4]`) to mark where the script started.
+`showActiveEdge`, and `seed` — the initial current polygon, drawn last as a
+bold dashed outline on top of everything (`seedStroke`/`seedLineWidth`/
+`seedDash`, defaults `#000000`/3/`[8,5]`) marking where the script
+(re)starts after each `x` reset.
 Line tiles (`n = 2`) are stroked, never filled.
 `Canvas2DLike` is a minimal structural type, so no DOM typings are needed.
 

@@ -88,14 +88,9 @@ function runScript(script: string): CardResult {
       rotate: 0,
     } as Record<Update["kind"], number>;
     for (const u of updates) counts[u.kind]++;
-    // The seed line only means something while the scene has never been
-    // erased: after an xL, growth continues from the moved-on current,
-    // so rendering the seed would show a dashed line stranded in a gap.
-    const erased = /x[A-Z]/.test(script);
-    const svg = toSVG(set, current, {
-      scale: 60,
-      seed: erased ? undefined : defaultCurrent(G),
-    });
+    // The seed line marks where the script (re)starts after each x
+    // reset; it is rendered on top as a bold dashed outline.
+    const svg = toSVG(set, current, { scale: 60, seed: defaultCurrent(G) });
     const filledBanks = bank
       .map((s, i) => (s ? `${String.fromCharCode(65 + i)}="${s}"` : null))
       .filter((x) => x !== null)
@@ -159,9 +154,9 @@ const html = `<!DOCTYPE html>
 <h1>tileDrive SimpleTests</h1>
 <p>Each scene is produced by <code>execute(defaultCurrent(), script, set)</code>
 on a fresh PolygonSet. The current polygon is outlined in black; its active
-edge is highlighted in red; the dashed grey line is the initial current
-polygon (omitted in scenes that erase the set with <code>x</code>, where it
-would sit in a gap). Colours come from <code>TD_COLOURS</code> via the
+edge is highlighted in red; the bold dashed line on top is the initial
+current polygon (where the script (re)starts after each <code>x</code>
+reset). Colours come from <code>TD_COLOURS</code> via the
 <code>r o y g l b p i a k</code> instructions; <code>t</code> toggles the
 trail (trail-less digits move the current polygon without storing it).</p>
 ${sections.join("\n")}

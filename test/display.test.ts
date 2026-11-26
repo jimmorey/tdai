@@ -82,18 +82,18 @@ describe("toSVG", () => {
     assert.ok(!svg.includes("<polygon"));
   });
 
-  it("renders the seed polygon as a dashed outline beneath the tiles", () => {
+  it("renders the seed polygon as a bold dashed outline on top", () => {
     const set = new PolygonSet(G);
     set.add({ a: v(0, 1), b: v(1, 1), n: 4 });
     const svg = toSVG(set, undefined, { seed: defaultCurrent(G) });
-    const dashIdx = svg.indexOf('stroke-dasharray="6,4"');
-    const firstPolyIdx = svg.indexOf("<polygon");
+    const dashIdx = svg.indexOf('stroke-dasharray="8,5"');
+    const lastPolyIdx = svg.lastIndexOf("<polygon");
     assert.ok(dashIdx >= 0, "dashed seed present");
     assert.ok(
-      dashIdx < firstPolyIdx,
-      "seed drawn before tiles",
+      dashIdx > lastPolyIdx,
+      "seed drawn after (on top of) the tiles",
     );
-    assert.ok(svg.includes('stroke="#888888"'));
+    assert.ok(svg.includes('stroke="#000000"'));
   });
 
   it("no seed by default", () => {
@@ -158,16 +158,16 @@ describe("drawToCanvas", () => {
     assert.ok(ctx.ops.includes("stroke #444@2"));
   });
 
-  it("strokes the seed dashed before any tile ops", () => {
+  it("strokes the seed dashed after all tile ops", () => {
     const set = new PolygonSet(G);
     set.add({ a: v(0, 1), b: v(1, 1), n: 4 });
     const ctx = new MockCtx();
     drawToCanvas(ctx, set, undefined, { seed: defaultCurrent(G) });
-    const dashIdx = ctx.ops.indexOf("dash 6,4");
+    const dashIdx = ctx.ops.indexOf("dash 8,5");
     const fillIdx = ctx.ops.findIndex((o) => o.startsWith("fill rgb"));
-    assert.ok(dashIdx >= 0 && dashIdx < fillIdx, ctx.ops.join("|"));
+    assert.ok(dashIdx >= 0 && dashIdx > fillIdx, ctx.ops.join("|"));
     assert.ok(ctx.ops.includes("dash ")); // reset after seed
-    assert.ok(ctx.ops.some((o) => o.startsWith("stroke #888888@2")));
+    assert.ok(ctx.ops.some((o) => o.startsWith("stroke #000000@3")));
   });
 
   it("lines (n=2) are stroked, never filled", () => {
