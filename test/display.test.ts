@@ -35,6 +35,9 @@ class MockCtx implements Canvas2DLike {
   fillRect(x: number, y: number, w: number, h: number): void {
     this.ops.push(`fillRect ${w}x${h} ${this.fillStyle}`);
   }
+  setLineDash(segments: number[]): void {
+    this.ops.push(`dash ${segments.join(",")}`);
+  }
 }
 
 describe("toSVG", () => {
@@ -77,6 +80,32 @@ describe("toSVG", () => {
     const svg = toSVG(set);
     assert.ok(svg.includes("<polyline"));
     assert.ok(!svg.includes("<polygon"));
+  });
+
+  it("renders the seed polygon as a dashed outline beneath the tiles", () => {
+    const set = new PolygonSet(G);
+    set.add({ a: v(0, 1), b: v(1, 1), n: 4 });
+    const svg = toSVG(set, undefined, { seed: defaultCurrent(G) });
+    const dashIdx = svg.indexOf('stroke-dasharray="6,4"');
+    const firstPolyIdx = svg.indexOf("<polygon");
+    assert.ok(dashIdx >= 0, "dashed seed present");
+    assert.ok(
+      dashIdx < firstPolyIdx,
+      "seed drawn before tiles",
+    );
+    assert.ok(svg.includes('stroke="#888888"'));
+  });
+
+  it("no seed by default", () => {
+    const set = new PolygonSet(G);
+    set.add({ a: v(0, 1), b: v(1, 1), n: 4 });
+    const svg = toSVG(set);
+    assert.ok(!svg.includes("stroke-dasharray"));
+  });
+
+  it("seed-only scene sizes to the seed", () => {
+    const svg = toSVG(new PolygonSet(G), undefined, { seed: defaultCurrent(G) });
+    assert.ok(svg.includes('width="116" height="16"'), svg);
   });
 
   it("current polygon gets an outline and active-edge line", () => {
@@ -127,6 +156,18 @@ describe("drawToCanvas", () => {
     });
     assert.ok(ctx.ops[0].includes("#000000"));
     assert.ok(ctx.ops.includes("stroke #444@2"));
+  });
+
+  it("strokes the seed dashed before any tile ops", () => {
+    const set = new PolygonSet(G);
+    set.add({ a: v(0, 1), b: v(1, 1), n: 4 });
+    const ctx = new MockCtx();
+    drawToCanvas(ctx, set, undefined, { seed: defaultCurrent(G) });
+    const dashIdx = ctx.ops.indexOf("dash 6,4");
+    const fillIdx = ctx.ops.findIndex((o) => o.startsWith("fill rgb"));
+    assert.ok(dashIdx >= 0 && dashIdx < fillIdx, ctx.ops.join("|"));
+    assert.ok(ctx.ops.includes("dash ")); // reset after seed
+    assert.ok(ctx.ops.some((o) => o.startsWith("stroke #888888@2")));
   });
 
   it("lines (n=2) are stroked, never filled", () => {

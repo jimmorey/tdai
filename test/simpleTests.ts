@@ -65,7 +65,7 @@ function runScript(script: string): CardResult {
       rotate: 0,
     } as Record<Update["kind"], number>;
     for (const u of updates) counts[u.kind]++;
-    const svg = toSVG(set, current, { scale: 60 });
+    const svg = toSVG(set, current, { scale: 60, seed: defaultCurrent(G) });
     const stats =
       `tiles: ${set.size} | adds: ${counts.add} | deletes: ${counts.remove} | ` +
       `rotates: ${counts.rotate} | current: n=${current.n} dir=${current.direction} ` +
@@ -124,7 +124,8 @@ const html = `<!DOCTYPE html>
 <h1>tileDrive SimpleTests</h1>
 <p>Each scene is produced by <code>execute(defaultCurrent(), script, set)</code>
 on a fresh PolygonSet. The current polygon is outlined in black; its active
-edge is highlighted in red. Colours come from <code>TD_COLOURS</code> via the
+edge is highlighted in red; the dashed grey line is the initial current
+polygon. Colours come from <code>TD_COLOURS</code> via the
 <code>r o y g l b p i a k</code> instructions; <code>t</code> toggles the
 trail (trail-less digits move the current polygon without storing it).</p>
 ${sections.join("\n")}

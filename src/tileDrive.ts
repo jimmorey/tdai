@@ -211,6 +211,7 @@ export interface Canvas2DLike {
   fill(): void;
   stroke(): void;
   fillRect?(x: number, y: number, w: number, h: number): void;
+  setLineDash?(segments: number[]): void;
 }
 
 export interface DisplayOptions {
@@ -236,6 +237,16 @@ export interface DisplayOptions {
   activeEdgeLineWidth?: number;
   /** Draw the current polygon's active edge. Default true. */
   showActiveEdge?: boolean;
+  /**
+   * The initial current polygon (e.g. defaultCurrent()) drawn beneath
+   * the tiles as a dashed outline, marking where the script started.
+   */
+  seed?: RegularPolygon<Vec2>;
+  /** Seed outline colour. Default "#888888". */
+  seedStroke?: string;
+  seedLineWidth?: number;
+  /** Dash pattern for the seed outline. Default [6, 4]. */
+  seedDash?: number[];
 }
 
 interface View {
@@ -277,6 +288,7 @@ function makeView(
   const padding = opts.padding ?? 8;
   const boxes = set.list().map((p) => p.bbox);
   if (current) boxes.push(current.bbox);
+  if (opts.seed) boxes.push(opts.seed.bbox);
   const content = unionBox(boxes) ?? { minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 };
   const w = opts.width ?? Math.round((content.maxX - content.minX) * scale) + 2 * padding;
   const h = opts.height ?? Math.round((content.maxY - content.minY) * scale) + 2 * padding;
@@ -309,7 +321,9 @@ const fmt = (n: number): string => {
 /**
  * Render a PolygonSet (and optionally its current polygon) onto a
  * canvas-like 2D context. Tiles are filled from TD_COLOURS; the current
- * polygon is outlined and its active edge highlighted.
+ * polygon is outlined and its active edge highlighted. A seed polygon
+ * (e.g. the initial current from defaultCurrent()) is drawn beneath the
+ * tiles as a dashed outline when provided via opts.seed.
  */
 export function drawToCanvas(
   ctx: Canvas2DLike,
@@ -332,6 +346,15 @@ export function drawToCanvas(
     }
     if (poly.n > 2) ctx.closePath();
   };
+
+  if (opts.seed) {
+    tracePolygon(opts.seed);
+    if (ctx.setLineDash) ctx.setLineDash(opts.seedDash ?? [6, 4]);
+    ctx.strokeStyle = opts.seedStroke ?? "#888888";
+    ctx.lineWidth = opts.seedLineWidth ?? 2;
+    ctx.stroke();
+    if (ctx.setLineDash) ctx.setLineDash([]);
+  }
 
   for (const poly of set) {
     tracePolygon(poly);
@@ -368,7 +391,8 @@ export function drawToCanvas(
 /**
  * Render a PolygonSet (and optionally its current polygon) as a
  * standalone SVG document string. Same visual conventions as
- * drawToCanvas; returns the markup, touching no DOM.
+ * drawToCanvas (including the opts.seed dashed outline); returns the
+ * markup, touching no DOM.
  */
 export function toSVG(
   set: PolygonSet<Vec2>,
@@ -383,6 +407,16 @@ export function toSVG(
   parts.push(
     `<rect width="100%" height="100%" fill="${opts.background ?? "#ffffff"}"/>`,
   );
+
+  if (opts.seed) {
+    const pts = opts.seed.vertices
+      .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+      .join(" ");
+    const tag = opts.seed.n === 2 ? "polyline" : "polygon";
+    parts.push(
+      `<${tag} points="${pts}" fill="none" stroke="${opts.seedStroke ?? "#888888"}" stroke-width="${opts.seedLineWidth ?? 2}" stroke-dasharray="${(opts.seedDash ?? [6, 4]).join(",")}"/>`,
+    );
+  }
 
   for (const poly of set) {
     const pts = poly.vertices

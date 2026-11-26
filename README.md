@@ -212,17 +212,20 @@ highlighted:
 import { drawToCanvas, toSVG } from "tdai";
 
 // Canvas: any 2D-context-like object (browser, OffscreenCanvas, node-canvas)
-drawToCanvas(ctx, set, current, { scale: 40 });
+drawToCanvas(ctx, set, current, { scale: 40, seed: defaultCurrent() });
 
 // SVG: standalone markup string, no DOM required
-const svg = toSVG(set, current, { background: "#222", flipY: true });
+const svg = toSVG(set, current, { background: "#222", seed: defaultCurrent() });
 ```
 
 `DisplayOptions`: `scale` (px per unit, default 100), `width`/`height`/
 `padding` (auto-fit by default), `background`, `flipY` (default true —
 world +y points up), `tileStroke`/`tileLineWidth`, `currentStroke`/
 `currentLineWidth`, `activeEdgeStroke`/`activeEdgeLineWidth`,
-`showActiveEdge`. Line tiles (`n = 2`) are stroked, never filled.
+`showActiveEdge`, and `seed` — the initial current polygon, drawn beneath
+the tiles as a dashed outline (`seedStroke`/`seedLineWidth`/`seedDash`,
+defaults `#888888`/2/`[6,4]`) to mark where the script started.
+Line tiles (`n = 2`) are stroked, never filled.
 `Canvas2DLike` is a minimal structural type, so no DOM typings are needed.
 
 ## Pluggable geometries
