@@ -119,6 +119,15 @@ function persist<P>(
  *  - "xA".."xZ": erase the PolygonSet (every polygon recorded as a
  *    removal) and store the history of the instructions that produced
  *    its current contents into that bank slot.
+ *  - "[...]": an anonymous bank — the enclosed program is spliced in
+ *    and executed once at that position.
+ *  - "+NR": append bank R to the execution program N times, where N is
+ *    a base-36 digit (0-9, then a=10 .. z=35). "+7A" runs bank A seven
+ *    times; "+cB" runs bank B twelve. The target may instead be an
+ *    anonymous block: "+5[4o5b]" splices "4o5b" five times.
+ *
+ * Splicing happens at the current position, so the captured history
+ * (what "x" stores) reflects the instructions as they actually ran.
  *
  * Whitespace (space, tab, newline) between instructions is ignored.
  *
@@ -126,6 +135,22 @@ function persist<P>(
  * returned. Rotations of unattached polygons (e.g. the default current
  * before any digit) are not recorded: they have no effect on the set.
  */
+/** Upper bound on total spliced instructions, guarding runaway recursion. */
+const MAX_EXPANSION = 1_000_000;
+
+/** Index of the ']' matching the '[' at `start` (depth-aware). */
+function findBlockEnd(prog: string[], start: number): number {
+  let d = 0;
+  for (let j = start; j < prog.length; j++) {
+    if (prog[j] === "[") d++;
+    else if (prog[j] === "]") {
+      d--;
+      if (d === 0) return j;
+    }
+  }
+  throw new TileDriveError("unmatched '['");
+}
+
 export function execute<P>(
   current: RegularPolygon<P>,
   script: string,
@@ -152,9 +177,15 @@ export function execute<P>(
   const updates: Update<P>[] = [];
   let cur = current;
   let history = "";
+  let spliced = 0;
 
-  for (let i = 0; i < script.length; i++) {
-    const ch = script[i];
+  // The execution program is a mutable character array: v / + / [ ]
+  // splice program text in at the current position, and the history
+  // accumulates from the instructions as they actually run.
+  const prog = script.split("");
+
+  for (let i = 0; i < prog.length; i++) {
+    const ch = prog[i];
 
     if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
       continue;
@@ -181,27 +212,79 @@ export function execute<P>(
       continue;
     }
 
-    if (ch === "v" || ch === "x") {
-      const letter = script[++i];
+    if (ch === "[") {
+      // Anonymous bank: splice its contents in, executing them once.
+      const end = findBlockEnd(prog, i);
+      const content = prog.slice(i + 1, end);
+      spliced += content.length;
+      if (spliced > MAX_EXPANSION) {
+        throw new TileDriveError("expansion limit exceeded");
+      }
+      prog.splice(i, end - i + 1, ...content);
+      i--; // reprocess this position, now holding the contents
+      continue;
+    }
+
+    if (ch === "v") {
+      const letter = prog[++i];
       if (letter === undefined || letter < "A" || letter > "Z") {
+        throw new TileDriveError("'v' must be followed by a bank letter A-Z");
+      }
+      const content = bank[letter.charCodeAt(0) - 65].split("");
+      spliced += content.length;
+      if (spliced > MAX_EXPANSION) {
+        throw new TileDriveError("expansion limit exceeded");
+      }
+      prog.splice(i + 1, 0, ...content);
+      continue;
+    }
+
+    if (ch === "+") {
+      const digitChar = prog[++i];
+      const reps =
+        digitChar !== undefined && /[0-9a-z]/i.test(digitChar)
+          ? parseInt(digitChar, 36)
+          : NaN;
+      if (Number.isNaN(reps)) {
         throw new TileDriveError(
-          `'${ch}' must be followed by a bank letter A-Z`,
+          "'+' must be followed by a base-36 repetition count (0-9, a-z)",
         );
       }
-      const idx = letter.charCodeAt(0) - 65;
-      if (ch === "v") {
-        history += ch + letter;
-        const res = execute(cur, bank[idx], set);
-        cur = res.current;
-        updates.push(...res.updates);
+      const target = prog[++i];
+      let content: string[];
+      if (target === "[") {
+        const end = findBlockEnd(prog, i);
+        content = prog.slice(i + 1, end);
+        prog.splice(i, end - i + 1); // drop the block token
+        i--; // position now starts the spliced repetitions
+      } else if (target !== undefined && target >= "A" && target <= "Z") {
+        content = bank[target.charCodeAt(0) - 65].split("");
       } else {
-        bank[idx] = history;
-        for (const poly of set.list()) {
-          updates.push({ kind: "remove", polygon: poly });
-          set.remove(poly.id);
-        }
-        history = "";
+        throw new TileDriveError(
+          "'+N' must be followed by a bank letter A-Z or a [block]",
+        );
       }
+      spliced += content.length * reps;
+      if (spliced > MAX_EXPANSION) {
+        throw new TileDriveError("expansion limit exceeded");
+      }
+      const copies: string[] = [];
+      for (let r = 0; r < reps; r++) copies.push(...content);
+      prog.splice(i + 1, 0, ...copies);
+      continue;
+    }
+
+    if (ch === "x") {
+      const letter = prog[++i];
+      if (letter === undefined || letter < "A" || letter > "Z") {
+        throw new TileDriveError("'x' must be followed by a bank letter A-Z");
+      }
+      bank[letter.charCodeAt(0) - 65] = history;
+      for (const poly of set.list()) {
+        updates.push({ kind: "remove", polygon: poly });
+        set.remove(poly.id);
+      }
+      history = "";
       continue;
     }
 

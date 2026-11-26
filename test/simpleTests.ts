@@ -44,6 +44,14 @@ const GROUPS: Group[] = [
       "4p5o xA vA vA i xB vBvBvBvBvB > xC vCvCvCvCvC",
     ],
   },
+  {
+    title: "Repetition and anonymous banks",
+    scripts: [
+      "+5[4o5b]",
+      "xA xB +4[vB 4r> vA xB vA 4o xA] vB",
+      "4xA +6A i +2A",
+    ],
+  },
 ];
 
 const G = new EuclideanGeometry();

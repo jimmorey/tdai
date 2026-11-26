@@ -170,6 +170,8 @@ them exactly (ids, directions and colours included).
 | `{` / `}` | save / restore the current polygon (position, direction, colour, trail): growth branches inside the braces and resumes from the saved polygon afterwards; polygons made inside stay in the set |
 | `vA`–`vZ` | execute the program stored in bank slot A–Z inline |
 | `xA`–`xZ` | erase the PolygonSet (as reversible removals) and store the instruction history that produced its contents into bank slot A–Z |
+| `[...]` | anonymous bank: the enclosed program is spliced in and executed once |
+| `+`N + target | repeat-target: `N` is a base-36 count (`0`–`9`, `a`=10 .. `z`=35); the target is a bank letter or a `[block]`. `+7A` appends bank A seven times; `+5[4o5b]` splices `4o5b` five times |
 
 Whitespace between instructions is ignored; unmatched braces throw
 `TileDriveError` before anything is mutated.
@@ -178,8 +180,10 @@ Whitespace between instructions is ignored; unmatched braces throw
 
 `bank` is an array of 26 strings (index 0 = `"A"`). `execute` tracks the
 instructions it has run since the start or the last `x`; `xL` saves that
-history into bank `L` and empties the set, `vL` replays bank `L` at the
-current position. Banks persist across calls (`resetBank()` clears them).
+history into bank `L` and empties the set. `vL`, `[...]` and `+N...`
+splice program text into the execution at the current position, so a
+later `x` captures the *expanded* history. Banks persist across calls
+(`resetBank()` clears them).
 
 ```
 "55xA77vAvA"
@@ -188,6 +192,13 @@ current position. Banks persist across calls (`resetBank()` clears them).
   77      two heptagons
   vA vA   four pentagons (bank A replayed twice)
 → set: 2 heptagons + 4 pentagons, bank A = "55"
+```
+
+Because splicing happens live, banks can grow themselves:
+
+```
+"xA xB +4[vB 4r> vA xB vA 4o xA] vB"
+→ bank B ends up "4r>4r>4o4r>4o4o4r>4o4o4o" (each pass captures a longer program)
 ```
 
 Digits **and** colour instructions persist their result to the set only

@@ -424,11 +424,68 @@ describe("bank: v and x instructions", () => {
   it("nested v inside a bank program works", () => {
     resetBank();
     const set = new PolygonSet(G);
-    // A = "44"; then vA replays it, "4" grows one more, xB captures "vA4"
-    // and clears; vB replays "vA4" -> 3 squares.
+    // A = "44"; vA splices "44" into history, "4" grows one more, so
+    // xB captures the expanded "444" and clears; vB replays it.
     execute(defaultCurrent(G), "44xAvA4xBvB", set);
     assert.equal(bank[0], "44");
-    assert.equal(bank[1], "vA4");
+    assert.equal(bank[1], "444");
     assert.equal(set.list().filter((p) => p.n === 4).length, 3);
+  });
+
+  it("+N repeats a bank: '+7A' runs bank A seven times", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "4xA+7A", set);
+    assert.equal(bank[0], "4");
+    assert.equal(set.list().filter((p) => p.n === 4).length, 7);
+  });
+
+  it("+ uses base-36 counts: '+cB' repeats twelve times", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "4xB+cB", set);
+    assert.equal(set.list().filter((p) => p.n === 4).length, 12);
+  });
+
+  it("'+0A' splices nothing", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { updates } = execute(defaultCurrent(G), "4xA+0A", set);
+    assert.equal(set.size, 0); // xA erased it; +0 adds nothing back
+    assert.deepEqual(
+      updates.map((u) => u.kind),
+      ["add", "remove"],
+    );
+  });
+
+  it("anonymous bank '[...]' executes once", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "xA[4o5b]xB", set);
+    assert.equal(bank[1], "4o5b");
+  });
+
+  it("'+5[4o5b]' splices the block five times", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "xA+5[4o5b]xB", set);
+    assert.equal(bank[1], "4o5b4o5b4o5b4o5b4o5b");
+  });
+
+  it("the self-growing bank example", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "xA xB +4[vB 4r> vA xB vA 4o xA] vB", set);
+    assert.equal(bank[1], "4r>4r>4o4r>4o4o4r>4o4o4o");
+  });
+
+  it("malformed + and [ raise TileDriveError", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    assert.throws(() => execute(defaultCurrent(G), "+", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "+!", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "+5!", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "+5[4o", set), TileDriveError);
+    assert.equal(set.size, 0);
   });
 });
