@@ -103,6 +103,7 @@ function persist<P>(
  *  - "2": same, but creates the empty polygon (a line).
  *  - "<" / ">": rotate the current polygon's direction left
  *    (counter-clockwise) / right (clockwise) by one edge.
+ *    "," and "." are accepted as aliases (unshifted keys).
  *  - "r","o","y","g","l","b","p","i","a","k": set the current colour
  *    index (red, orange, yellow, green, olive, blue, purple, pink,
  *    light-grey, dark-grey). If leaveTrail is set, the current polygon
@@ -156,6 +157,10 @@ export function execute<P>(
   script: string,
   set: PolygonSet<P>,
 ): TileResult<P> {
+  // ',' and '.' are the unshifted forms of '<' and '>': accept them as
+  // left/right rotation instructions.
+  script = script.replace(/,/g, "<").replace(/\./g, ">");
+
   // Validate brace balance before mutating anything.
   let depth = 0;
   for (const ch of script) {

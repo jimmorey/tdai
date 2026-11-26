@@ -52,6 +52,13 @@ const GROUPS: Group[] = [
       "4xA +6A i +2A",
     ],
   },
+  {
+    title: "Punctuation aliases (',' = '<', '.' = '>')",
+    scripts: [
+      ",,,,xI xJ xA +7[vI . xI vJ 3o,3oxJ vA {vJ 8ivI3r}. xA ] 7a vA",
+      "<5t>34a< xB\n+5Bb xA\n4b{+4[+3B{<4p3}] } { +3A < 4a4b4a4b8t<<<2>4b} < 4a4b4a4b",
+    ],
+  },
 ];
 
 const G = new EuclideanGeometry();

@@ -341,6 +341,18 @@ describe("execute: branching and whitespace", () => {
     assert.equal(set.size, 0);
   });
 
+  it("',' and '.' alias '<' and '>'", () => {
+    const a = new PolygonSet(G);
+    const b = new PolygonSet(G);
+    execute(defaultCurrent(G), "4,4.4", a);
+    execute(defaultCurrent(G), "4<4>4", b);
+    assert.deepEqual(a.toSpecs(), b.toSpecs());
+    assert.deepEqual(
+      a.toRecords().map((r) => r.direction),
+      b.toRecords().map((r) => r.direction),
+    );
+  });
+
   it("nested branches work", () => {
     const set = new PolygonSet(G);
     const { current, updates } = execute(defaultCurrent(G), "{>{>4}}", set);
