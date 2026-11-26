@@ -111,10 +111,16 @@ function persist<P>(
  *    appears in the updates as remove-then-add).
  *  - "t": toggle the current polygon's leaveTrail (inherited by
  *    polygons grown from it). Default true.
+ *  - "{": save the current polygon (position, direction, colour,
+ *    trail) on a stack; "}": restore it. Growth inside the braces
+ *    branches from the saved polygon and resumes from it afterwards;
+ *    polygons created inside stay in the set.
  *  - "vA".."vZ": execute the stored program in that bank slot inline.
  *  - "xA".."xZ": erase the PolygonSet (every polygon recorded as a
  *    removal) and store the history of the instructions that produced
  *    its current contents into that bank slot.
+ *
+ * Whitespace (space, tab, newline) between instructions is ignored.
  *
  * Every performed effect is recorded as a reversible Update and also
  * returned. Rotations of unattached polygons (e.g. the default current
@@ -125,12 +131,55 @@ export function execute<P>(
   script: string,
   set: PolygonSet<P>,
 ): TileResult<P> {
+  // Validate brace balance before mutating anything.
+  let depth = 0;
+  for (const ch of script) {
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth < 0) throw new TileDriveError("unmatched '}'");
+    }
+  }
+  if (depth !== 0) throw new TileDriveError("unmatched '{'");
+
+  interface Saved {
+    poly: RegularPolygon<P>;
+    direction: number;
+    colour: number;
+    leaveTrail: boolean;
+  }
+  const stack: Saved[] = [];
   const updates: Update<P>[] = [];
   let cur = current;
   let history = "";
 
   for (let i = 0; i < script.length; i++) {
     const ch = script[i];
+
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+      continue;
+    }
+
+    if (ch === "{") {
+      history += ch;
+      stack.push({
+        poly: cur,
+        direction: cur.direction,
+        colour: cur.colour,
+        leaveTrail: cur.leaveTrail,
+      });
+      continue;
+    }
+
+    if (ch === "}") {
+      history += ch;
+      const s = stack.pop()!;
+      s.poly.direction = s.direction;
+      s.poly.colour = s.colour;
+      s.poly.leaveTrail = s.leaveTrail;
+      cur = s.poly;
+      continue;
+    }
 
     if (ch === "v" || ch === "x") {
       const letter = script[++i];

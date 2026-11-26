@@ -167,8 +167,12 @@ them exactly (ids, directions and colours included).
 | `<` / `>` | rotate the current polygon's direction left (CCW) / right (CW) by one edge |
 | `r` `o` `y` `g` `l` `b` `p` `i` `a` `k` | set the current colour to red, orange, yellow, green, olive, blue, purple, pink, light-grey, dark-grey |
 | `t` | toggle the current polygon's `leaveTrail` (inherited by everything grown from it; default **on**) |
+| `{` / `}` | save / restore the current polygon (position, direction, colour, trail): growth branches inside the braces and resumes from the saved polygon afterwards; polygons made inside stay in the set |
 | `vA`–`vZ` | execute the program stored in bank slot A–Z inline |
 | `xA`–`xZ` | erase the PolygonSet (as reversible removals) and store the instruction history that produced its contents into bank slot A–Z |
+
+Whitespace between instructions is ignored; unmatched braces throw
+`TileDriveError` before anything is mutated.
 
 ### The bank
 

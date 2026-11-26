@@ -8,7 +8,7 @@
 import { writeFileSync } from "node:fs";
 import { EuclideanGeometry } from "../src/euclidean.js";
 import { PolygonSet } from "../src/polygonSet.js";
-import { defaultCurrent, execute, toSVG } from "../src/tileDrive.js";
+import { defaultCurrent, execute, toSVG, resetBank, bank } from "../src/tileDrive.js";
 import type { Update } from "../src/tileDrive.js";
 import type { Vec2 } from "../src/types.js";
 
@@ -37,6 +37,13 @@ const GROUPS: Group[] = [
     title: "Alternating rotations with colour and trail edits",
     scripts: ["5<5>5y<t5>5t<5>5<5b>5<5>", "7>77>7>77>"],
   },
+  {
+    title: "Branching and banked replays",
+    scripts: [
+      "{555{>5}555}> xA5 vA vA vA vA vA",
+      "4p5o xA vA vA i xB vBvBvBvBvB > xC vCvCvCvCvC",
+    ],
+  },
 ];
 
 const G = new EuclideanGeometry();
@@ -56,6 +63,7 @@ interface CardResult {
 }
 
 function runScript(script: string): CardResult {
+  resetBank(); // each scene starts with a clean bank
   const set = new PolygonSet<Vec2>(G);
   try {
     const { current, updates } = execute(defaultCurrent(G), script, set);
@@ -66,10 +74,15 @@ function runScript(script: string): CardResult {
     } as Record<Update["kind"], number>;
     for (const u of updates) counts[u.kind]++;
     const svg = toSVG(set, current, { scale: 60, seed: defaultCurrent(G) });
+    const filledBanks = bank
+      .map((s, i) => (s ? `${String.fromCharCode(65 + i)}="${s}"` : null))
+      .filter((x) => x !== null)
+      .join(" ");
     const stats =
       `tiles: ${set.size} | adds: ${counts.add} | deletes: ${counts.remove} | ` +
       `rotates: ${counts.rotate} | current: n=${current.n} dir=${current.direction} ` +
-      `colour=${current.colour} trail=${current.leaveTrail}`;
+      `colour=${current.colour} trail=${current.leaveTrail}` +
+      (filledBanks ? ` | bank: ${filledBanks}` : "");
     return { script, svg, stats };
   } catch (err) {
     return {

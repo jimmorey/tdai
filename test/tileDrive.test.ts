@@ -132,7 +132,7 @@ describe("execute: rotations", () => {
   it("unknown characters throw TileDriveError", () => {
     const set = new PolygonSet(G);
     assert.throws(() => execute(defaultCurrent(G), "x", set), TileDriveError);
-    assert.throws(() => execute(defaultCurrent(G), "4 ", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "4!", set), TileDriveError);
   });
 });
 
@@ -302,6 +302,53 @@ describe("undo", () => {
     // restore() refuses ids already in use
     const p = set.add({ a: { x: 0, y: 1 }, b: { x: 1, y: 1 }, n: 4 });
     assert.throws(() => set.restore(p), /already in the set/);
+  });
+});
+
+describe("execute: branching and whitespace", () => {
+  it("skips whitespace between instructions", () => {
+    const a = new PolygonSet(G);
+    const b = new PolygonSet(G);
+    execute(defaultCurrent(G), "5 5\t5\n", a);
+    execute(defaultCurrent(G), "555", b);
+    assert.equal(a.size, 3);
+    assert.deepEqual(a.toSpecs(), b.toSpecs());
+  });
+
+  it("'{...}' branches growth from the saved polygon", () => {
+    const set = new PolygonSet(G);
+    const { current } = execute(defaultCurrent(G), "4{>4}4", set);
+    assert.equal(set.size, 3); // base square, branch square, resumed square
+    // branch grew from edge 3 (right of base); resume grew from edge 2 (above)
+    bboxClose(current.bbox, { minX: -0.5, minY: 1, maxX: 0.5, maxY: 2 });
+  });
+
+  it("'}' restores direction, colour and trail", () => {
+    const set = new PolygonSet(G);
+    const { current } = execute(defaultCurrent(G), "4{>>}4", set);
+    assert.equal(current.direction, 2); // the '>>' inside the branch was undone
+    assert.equal(set.size, 2);
+    const branched = new PolygonSet(G);
+    const r = execute(defaultCurrent(G), "4{t}4", branched);
+    assert.equal(r.current.leaveTrail, true);
+  });
+
+  it("unmatched braces throw before touching the set", () => {
+    const set = new PolygonSet(G);
+    assert.throws(() => execute(defaultCurrent(G), "5}", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "{5", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "{5}5}", set), TileDriveError);
+    assert.equal(set.size, 0);
+  });
+
+  it("nested branches work", () => {
+    const set = new PolygonSet(G);
+    const { current, updates } = execute(defaultCurrent(G), "{>{>4}}", set);
+    // one square grown deep in nested branches; current restored to the line
+    assert.equal(set.size, 1);
+    assert.equal(current.spec.n, 2);
+    assert.equal(current.direction, 1); // both rotations undone by the pops
+    assert.ok(updates.every((u) => u.kind === "add"));
   });
 });
 
