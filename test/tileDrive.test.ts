@@ -23,12 +23,12 @@ function bboxClose(
 }
 
 describe("defaultCurrent", () => {
-  it("is the empty polygon (-0.5,0) -> (0.5,0), unattached", () => {
+  it("is the empty polygon (0.5,0) -> (-0.5,0), unattached", () => {
     const c = defaultCurrent(G);
     assert.equal(c.spec.n, 2);
     assert.deepEqual(c.vertices, [
-      { x: -0.5, y: 0 },
       { x: 0.5, y: 0 },
+      { x: -0.5, y: 0 },
     ]);
     assert.equal(c.id, UNATTACHED_ID);
     // n=2 is even -> default direction n/2 = 1 (the reversed edge)
@@ -46,9 +46,9 @@ describe("execute: digits create polygons", () => {
     assert.equal(current.id, 1);
     assert.equal(current.n, 3);
     // default direction 1 of the line is the reversed edge, so the
-    // triangle's encoding edge runs (-0.5,0) -> (0.5,0): it grows downward
+    // triangle's encoding edge runs (-0.5,0) -> (0.5,0) reversed: it grows upward
     assert.equal(current.direction, 2); // floor(3/2)+1, opposite the shared edge
-    bboxClose(current.bbox, { minX: -0.5, minY: -0.8660254, maxX: 0.5, maxY: 0 });
+    bboxClose(current.bbox, { minX: -0.5, minY: 0, maxX: 0.5, maxY: 0.8660254 });
     assert.equal(set.get(1), current);
   });
 
@@ -60,7 +60,7 @@ describe("execute: digits create polygons", () => {
       updates.map((u) => u.kind),
       ["add", "add"],
     );
-    bboxClose(current.bbox, { minX: -0.5, minY: -2, maxX: 0.5, maxY: -1 });
+    bboxClose(current.bbox, { minX: -0.5, minY: 1, maxX: 0.5, maxY: 2 });
     assert.equal(current.n, 4);
     assert.equal(current.direction, 2); // opposite edge -> keeps marching
   });

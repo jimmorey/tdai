@@ -44,14 +44,14 @@ export interface TileResult<P = Vec2> {
 
 /**
  * The default "current": the empty polygon (n = 2) spanning the line
- * (-0.5, 0) -> (0.5, 0). Unattached (id === UNATTACHED_ID).
+ * (0.5, 0) -> (-0.5, 0). Unattached (id === UNATTACHED_ID).
  */
 export function defaultCurrent(
   geometry: EuclideanGeometry = new EuclideanGeometry(),
 ): RegularPolygon<Vec2> {
   return new RegularPolygon<Vec2>(
     UNATTACHED_ID,
-    { a: { x: -0.5, y: 0 }, b: { x: 0.5, y: 0 }, n: 2 },
+    { a: { x: 0.5, y: 0 }, b: { x: -0.5, y: 0 }, n: 2 },
     geometry,
   );
 }
