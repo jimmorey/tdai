@@ -74,10 +74,9 @@ describe("toSVG", () => {
     assert.ok(svg.includes('points="8,108 108,108 108,8 8,8"'), svg);
   });
 
-  it("renders n=2 as a polyline (no fill)", () => {
+  it("renders the empty seed polygon (n=2) as a polyline (no fill)", () => {
     const set = new PolygonSet(G);
-    set.add({ a: v(-0.5, 0), b: v(0.5, 0), n: 2 });
-    const svg = toSVG(set);
+    const svg = toSVG(set, undefined, { seed: defaultCurrent(G) });
     assert.ok(svg.includes("<polyline"));
     assert.ok(!svg.includes("<polygon"));
   });
@@ -170,13 +169,12 @@ describe("drawToCanvas", () => {
     assert.ok(ctx.ops.some((o) => o.startsWith("stroke #000000@3")));
   });
 
-  it("lines (n=2) are stroked, never filled", () => {
+  it("empty seed (n=2) is stroked, never filled", () => {
     const set = new PolygonSet(G);
-    set.add({ a: v(-0.5, 0), b: v(0.5, 0), n: 2 });
     const ctx = new MockCtx();
-    drawToCanvas(ctx, set);
+    drawToCanvas(ctx, set, undefined, { seed: defaultCurrent(G) });
     assert.equal(ctx.ops.filter((o) => o.startsWith("fill ")).length, 0);
-    assert.ok(ctx.ops.some((o) => o.startsWith("stroke rgb(")));
+    assert.ok(ctx.ops.some((o) => o.startsWith("stroke ")));
   });
 
   it("coordinate transform matches the SVG one", () => {

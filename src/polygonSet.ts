@@ -1,7 +1,7 @@
 import RBush from "rbush";
 import { BBox, Geometry, SpatialIndex, Vec2 } from "./types.js";
 import { PolySpec } from "./types.js";
-import { RegularPolygon, type PolygonAttrs } from "./polygon.js";
+import { RegularPolygon, UNATTACHED_ID, type PolygonAttrs } from "./polygon.js";
 
 /** An indexed entry: a polygon's bbox plus a reference to the polygon. */
 export interface IndexItem<P = Vec2> extends BBox {
@@ -65,6 +65,12 @@ export interface PolygonSetOptions<P> {
 /**
  * A mutable collection of regular polygons with fast overlap queries.
  *
+ * Empty polygons (n === 2, a line) are never stored: `add`/`addPolygon`/
+ * `addMany`/`restore`/`loadRecords` skip them, and the overlap queries
+ * (`overlapsAny`/`findOverlapping`/`findOverlappingIds`/`allOverlappingPairs`)
+ * ignore them on both the query side and the candidate side, since a
+ * zero-area line has no positive-area intersection with anything.
+ *
  * Usage:
  *   const set = new PolygonSet(new EuclideanGeometry());
  *   set.add({ a: {x:0,y:0}, b: {x:1,y:0}, n: 4 });
@@ -96,10 +102,14 @@ export class PolygonSet<P = Vec2> {
   /**
    * Add a polygon from its compact encoding (directed edge a -> b,
    * clockwise, plus side count n) and optional initial direction/colour
-   * attributes. Returns the created polygon.
+   * attributes. Returns the created polygon. Empty polygons (n === 2) are
+   * not stored: an unattached copy is returned instead.
    * Throws InvalidPolygonError for degenerate specs.
    */
   add(spec: PolySpec<P>, attrs: PolygonAttrs = {}): RegularPolygon<P> {
+    if (spec.n === 2) {
+      return new RegularPolygon<P>(UNATTACHED_ID, spec, this.geometry, attrs);
+    }
     const polygon = new RegularPolygon<P>(this.nextId++, spec, this.geometry, attrs);
     this.register(polygon);
     return polygon;
@@ -109,8 +119,10 @@ export class PolygonSet<P = Vec2> {
    * Attach an externally created polygon (e.g. from RegularPolygon.create,
    * whose id is UNATTACHED_ID): it is copied with a fresh id, keeping its
    * spec, direction, and colour, then indexed. Returns the stored copy.
+   * Empty polygons (n === 2) are not stored: the input is returned as-is.
    */
   addPolygon(poly: RegularPolygon<P>): RegularPolygon<P> {
+    if (poly.spec.n === 2) return poly;
     const attached = new RegularPolygon<P>(this.nextId++, poly.spec, this.geometry, {
       direction: poly.direction,
       colour: poly.colour,
@@ -138,9 +150,11 @@ export class PolygonSet<P = Vec2> {
 
   /**
    * Re-register an existing polygon instance under its original id (used
-   * to undo removals). Throws if the id is already occupied.
+   * to undo removals). Throws if the id is already occupied. Empty
+   * polygons are never stored, so they are returned unchanged.
    */
   restore(poly: RegularPolygon<P>): RegularPolygon<P> {
+    if (poly.spec.n === 2) return poly;
     if (this.items.has(poly.id)) {
       throw new Error(`id ${poly.id} is already in the set`);
     }
@@ -177,23 +191,31 @@ export class PolygonSet<P = Vec2> {
 
   /**
    * True iff a polygon with this encoding overlaps any stored polygon
-   * (positive-area intersection; mere touching does not count).
+   * (positive-area intersection; mere touching does not count). Empty
+   * polygons (n === 2) never overlap anything, so an empty query is false.
    */
   overlapsAny(spec: PolySpec<P>): boolean {
+    if (spec.n === 2) return false;
     const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
     const box = this.geometry.bbox(verts);
     for (const item of this.index.search(box)) {
+      if (item.polygon.spec.n === 2) continue;
       if (this.geometry.overlap(verts, item.polygon.vertices)) return true;
     }
     return false;
   }
 
-  /** All stored polygons overlapping the given encoding. */
+  /**
+   * All stored polygons overlapping the given encoding. An empty query
+   * (n === 2) returns none.
+   */
   findOverlapping(spec: PolySpec<P>): RegularPolygon<P>[] {
+    if (spec.n === 2) return [];
     const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
     const box = this.geometry.bbox(verts);
     const out: RegularPolygon<P>[] = [];
     for (const item of this.index.search(box)) {
+      if (item.polygon.spec.n === 2) continue;
       if (this.geometry.overlap(verts, item.polygon.vertices)) out.push(item.polygon);
     }
     return out;
@@ -212,8 +234,10 @@ export class PolygonSet<P = Vec2> {
   allOverlappingPairs(): [RegularPolygon<P>, RegularPolygon<P>][] {
     const pairs: [RegularPolygon<P>, RegularPolygon<P>][] = [];
     for (const item of this.items.values()) {
+      if (item.polygon.spec.n === 2) continue;
       for (const cand of this.index.search(item)) {
         if (cand.polygon.id <= item.polygon.id) continue;
+        if (cand.polygon.spec.n === 2) continue;
         if (this.geometry.overlap(item.polygon.vertices, cand.polygon.vertices)) {
           pairs.push([item.polygon, cand.polygon]);
         }

@@ -56,7 +56,7 @@ const GROUPS: Group[] = [
     title: "Punctuation aliases (',' = '<', '.' = '>')",
     scripts: [
       ",,,,xI xJ xA +7[vI . xI vJ 3o,3oxJ vA {vJ 8ivI3r}. xA ] 7a vA",
-      "<5>34a< xB\n+5Bb xA\n4b{+4[+3B{<4p3}] } { +3A < 4a4b4a4b8<<<2>4b} < 4a4b4a4b",
+      "<t5>3t4a< xB\n+5Bb xA\n4b{+4[+3B{<4p3}] } { +3A < 4a4b4a4b8<<<2>4b} < 4a4b4a4b",
     ],
   },
 ];

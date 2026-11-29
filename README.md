@@ -77,8 +77,8 @@ set.toSpecs(); // export encodings for serialization
 
 | Method | Description |
 |---|---|
-| `add(spec, attrs?)` / `addMany(specs)` | expand encoding, index, and store; optional initial `{ direction, colour }`; throws `InvalidPolygonError` for `n < 2`, non-integer `n`, `a === b`, or non-finite coordinates |
-| `addPolygon(poly)` | attach an externally created polygon (e.g. from `RegularPolygon.create`) under a fresh id, preserving its attributes |
+| `add(spec, attrs?)` / `addMany(specs)` | expand encoding, index, and store; optional initial `{ direction, colour }`; throws `InvalidPolygonError` for `n < 2`, non-integer `n`, `a === b`, or non-finite coordinates. Empty polygons (`n === 2`) are not stored — an unattached copy is returned |
+| `addPolygon(poly)` | attach an externally created polygon (e.g. from `RegularPolygon.create`) under a fresh id, preserving its attributes; empty polygons are not stored (input returned as-is) |
 | `remove(id)` / `has(id)` / `get(id)` / `clear()` | lifecycle |
 | `size` / `list()` / iteration | access |
 | `overlapsAny(spec)` | fast "does this new polygon hit anything?" |
@@ -163,15 +163,23 @@ them exactly (ids, directions and colours included).
 |---|---|
 | `3`–`9` | create the regular 3..9-gon on the current polygon's **active edge**, traversed in reverse (grows outward across that edge), carrying the current colour and trail flag; becomes the new current |
 | `0` / `1` | create a decagon / hendecagon (same rules) |
-| `2` | create the **empty polygon** — a line (n = 2); with zero area it never overlaps anything |
+| `2` | create the **empty polygon** — a line (n = 2); with zero area it never overlaps anything and is never stored in the set |
 | `<` / `>` | rotate the current polygon's direction left (CCW) / right (CW) by one edge; `,` and `.` are accepted aliases. Adjacent opposite pairs `<>` and `><` cancel out and leave no trace in history, banks, or updates |
 | `r` `o` `y` `g` `l` `b` `p` `i` `a` `k` | set the current colour to red, orange, yellow, green, olive, blue, purple, pink, light-grey, dark-grey |
+| `"` / `'` | step the current colour forward through the permutation `(01234567)(89)` / back through `(07654321)(89)` (the inverse); persists like a colour letter when the trail is on |
 | `t` | toggle the current polygon's `leaveTrail` (inherited by everything grown from it; default **on**) |
 | `{` / `}` | save / restore the current polygon (position, direction, colour, trail): growth branches inside the braces and resumes from the saved polygon afterwards; polygons made inside stay in the set |
 | `vA`–`vZ` | execute the program stored in bank slot A–Z inline |
 | `xA`–`xZ` | erase the PolygonSet (as reversible removals), store the instruction history that produced its contents into bank slot A–Z, and reset the current polygon to a fresh copy of the initial one (the empty polygon centered on (0,0)) |
 | `[...]` | anonymous bank: the enclosed program is spliced in and executed once |
 | `+`N + target | repeat-target: `N` is a base-36 count (`0`–`9`, `a`=10 .. `z`=35); the target is a bank letter or a `[block]`. `+7A` appends bank A seven times; `+5[4o5b]` splices `4o5b` five times |
+| `mRS` | mix: interleave the **chunks** of bank R (primary) with those of bank S (secondary), splicing the result in at the current position. A chunk is one polygon instruction plus the colour/turn/trail/brace instructions up to the next polygon (a new chunk begins when a new polygon is introduced). The secondary bank is cyclically replenished when it runs out; when the primary runs out, exactly one more secondary chunk is appended and the mix ends. Either operand may be a `[block]`. E.g. `A="5p5p5p5p"`, `B="4o"`, `mAB` → `5p4o5p4o5p4o5p4o` |
+| `fRS` | format: re-chunk bank R (primary) using the colon pattern of bank S (the format). The primary's `:` markers are stripped and each of its chunks supplies one polygon slot; bank S is split into format units (honouring its colons) which cycle to set how many slots each group holds and where `:` goes. The primary dictates the output length; the format repeats when it runs out. Operands may be `[blocks]`. E.g. `f[+a[5]][3:3]` → `5:55:55:55:55:5` |
+| `\|R` | mirror: execute the mirror of bank R (clockwise ↔ counter-clockwise), like `vR` but reflected. Every `<`/`>` is swapped and each odd-sided digit gains a compensating `<` (correcting the right-leaning default direction); the trailing pairs cancel as usual. Operand may be a `[block]`. E.g. `A="46>46<"`, `\|A` → `46<46>`; `A="454>5<"` → `45<4<5` |
+| `/R` | backup: execute the reverse of bank R (walk the path back to its start). The polygon chunks are emitted in reverse order with every `<`/`>` swapped and a compensating `<` after each odd-sided digit. Operand may be a `[block]`. E.g. `/[44>44>4<46<4]` → `46>44>4<44<4`; `/A 2> vA 2>` always returns the current to the origin line |
+| `:` | chunk glue: no drawing effect (inert like whitespace) but kept in the history, so a later `m` merges the chunk before it with the chunk after it into one chunk (several may be joined, e.g. `4o<:5<<i:4r` is one chunk), altering the interleave. E.g. `m[5>r:5p5i<:5r][4o]` → `5>r:5p4o5i<:5r4o` |
+| `sL[TEXT]` | store: write `TEXT` verbatim into bank slot L (replacing it) without running anything — the current polygon, the set and the history are untouched. The text is the raw contents of the following `[...]` block, which must have balanced `[]` and `{}`. E.g. `sA[+5[5<5>i]]` sets bank A to `+5[5<5>i]` |
+| `?TEST B1 B2` | conditional: evaluate `TEST` against the current state, then splice in bank `B1` (true) or `B2` (false); each bank is a letter `A-Z` or a `[block]`. `TEST` is a digit (not `2`) → true when that many-gon grown on the active edge would **not** collide with the set; `t` → true when the current polygon is leaving a trail; a colour → true when some **other** polygon of that colour overlaps the current polygon (the empty polygon is never true). The test runs nothing. E.g. `?3[3p][y<3r]` |
 
 Whitespace between instructions is ignored; unmatched braces throw
 `TileDriveError` before anything is mutated.
@@ -261,7 +269,9 @@ world +y points up), `tileStroke`/`tileLineWidth`, `currentStroke`/
 bold dashed outline on top of everything (`seedStroke`/`seedLineWidth`/
 `seedDash`, defaults `#000000`/3/`[8,5]`) marking where the script
 (re)starts after each `x` reset.
-Line tiles (`n = 2`) are stroked, never filled.
+Empty (`n = 2`) polygons are never stored in a set, so a set contains no
+line tiles; the seed and current polygons, when empty, are stroked (never
+filled).
 `Canvas2DLike` is a minimal structural type, so no DOM typings are needed.
 
 ## Pluggable geometries

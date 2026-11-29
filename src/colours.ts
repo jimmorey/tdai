@@ -42,6 +42,16 @@ export const COLOUR_BY_INSTRUCTION: Readonly<Record<string, number>> = {
   k: 9, // dark grey
 };
 
+/**
+ * tileDrive colour-step instructions. The `"` character steps the current
+ * colour index through the permutation (01234567)(89) — the six rainbow
+ * hues plus grey cycle forward, while the two greys swap — and `'` steps
+ * it through the inverse permutation (07654321)(89). Indexed by the
+ * current colour; the value is the next colour.
+ */
+export const COLOUR_STEP_UP: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 0, 9, 8];
+export const COLOUR_STEP_DOWN: readonly number[] = [7, 0, 1, 2, 3, 4, 5, 6, 9, 8];
+
 /** Wrap an arbitrary integer into [0, m). */
 export function wrapIndex(x: number, m: number): number {
   if (!Number.isInteger(x)) {

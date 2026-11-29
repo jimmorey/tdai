@@ -202,3 +202,40 @@ describe("larger sets", () => {
     }
   });
 });
+
+describe("empty polygons (n === 2)", () => {
+  const line = (x0: number, y0: number, x1: number, y1: number): PolySpec<Vec2> => ({
+    a: v(x0, y0),
+    b: v(x1, y1),
+    n: 2,
+  });
+
+  it("are not stored by add / addPolygon / addMany", async () => {
+    const { UNATTACHED_ID } = await import("../src/polygon.js");
+    const set = new PolygonSet(new EuclideanGeometry());
+    const p = set.add(line(0, 0, 1, 0));
+    assert.equal(p.id, UNATTACHED_ID);
+    assert.equal(set.size, 0);
+    set.addMany([line(0, 0, 1, 0), sq(0, 0, 1, 1), line(2, 2, 3, 3)]);
+    assert.equal(set.size, 1); // only the square
+  });
+
+  it("are ignored by overlap queries on the query side", () => {
+    const set = new PolygonSet(new EuclideanGeometry());
+    set.add(sq(0, 0, 2, 2));
+    assert.equal(set.overlapsAny(line(0, 0, 2, 2)), false); // line through the square
+    assert.deepEqual(set.findOverlapping(line(0, 0, 2, 2)), []);
+    assert.deepEqual(set.findOverlappingIds(line(0, 0, 2, 2)), []);
+  });
+
+  it("round-trip through records drops empties", () => {
+    const set = new PolygonSet(new EuclideanGeometry());
+    set.add(sq(0, 0, 1, 1));
+    set.add(line(0, 0, 1, 1));
+    const records = set.toRecords();
+    assert.equal(records.length, 1);
+    const restored = new PolygonSet(new EuclideanGeometry());
+    restored.loadRecords(records);
+    assert.equal(restored.size, 1);
+  });
+});

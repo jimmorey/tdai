@@ -25,8 +25,9 @@
 </header>
 <div id="help">
   <code>3-9 0 1</code> sides · <code>&lt; &gt;</code> (or <code>, .</code>) rotate ·
-  <code>r o y g l b p i a k</code> colours · <code>t</code> trail ·
-  <code>{ }</code> branch · <code>vA xA</code> banks · <code>+7A +5[..] [..]</code> repeats ·
+  <code>r o y g l b p i a k</code> colours · <code>" '</code> step colour · <code>t</code> trail ·
+  <code>{ }</code> branch ·   <code>vA xA</code> banks · <code>+7A +5[..] [..]</code> repeats ·   <code>sA[..]</code> store · <code>?3[..][..]</code> conditional ·
+  <code>mAB</code> mix ·   <code>fAB</code> format ·   <code>|A</code> mirror · <code>/A</code> backup · <code>:</code> glue chunks ·
   <code>2</code> line
 </div>
 <div id="stats"></div>
@@ -679,6 +680,15 @@ const COLOUR_BY_INSTRUCTION = {
     a: 8, // light grey
     k: 9, // dark grey
 };
+/**
+ * tileDrive colour-step instructions. The `"` character steps the current
+ * colour index through the permutation (01234567)(89) — the six rainbow
+ * hues plus grey cycle forward, while the two greys swap — and `'` steps
+ * it through the inverse permutation (07654321)(89). Indexed by the
+ * current colour; the value is the next colour.
+ */
+const COLOUR_STEP_UP = [1, 2, 3, 4, 5, 6, 7, 0, 9, 8];
+const COLOUR_STEP_DOWN = [7, 0, 1, 2, 3, 4, 5, 6, 9, 8];
 /** Wrap an arbitrary integer into [0, m). */
 function wrapIndex(x, m) {
     if (!Number.isInteger(x)) {
@@ -1002,6 +1012,12 @@ class RTreeIndex {
 /**
  * A mutable collection of regular polygons with fast overlap queries.
  *
+ * Empty polygons (n === 2, a line) are never stored: `add`/`addPolygon`/
+ * `addMany`/`restore`/`loadRecords` skip them, and the overlap queries
+ * (`overlapsAny`/`findOverlapping`/`findOverlappingIds`/`allOverlappingPairs`)
+ * ignore them on both the query side and the candidate side, since a
+ * zero-area line has no positive-area intersection with anything.
+ *
  * Usage:
  *   const set = new PolygonSet(new EuclideanGeometry());
  *   set.add({ a: {x:0,y:0}, b: {x:1,y:0}, n: 4 });
@@ -1029,10 +1045,14 @@ class PolygonSet {
     /**
      * Add a polygon from its compact encoding (directed edge a -> b,
      * clockwise, plus side count n) and optional initial direction/colour
-     * attributes. Returns the created polygon.
+     * attributes. Returns the created polygon. Empty polygons (n === 2) are
+     * not stored: an unattached copy is returned instead.
      * Throws InvalidPolygonError for degenerate specs.
      */
     add(spec, attrs = {}) {
+        if (spec.n === 2) {
+            return new RegularPolygon(UNATTACHED_ID, spec, this.geometry, attrs);
+        }
         const polygon = new RegularPolygon(this.nextId++, spec, this.geometry, attrs);
         this.register(polygon);
         return polygon;
@@ -1041,8 +1061,11 @@ class PolygonSet {
      * Attach an externally created polygon (e.g. from RegularPolygon.create,
      * whose id is UNATTACHED_ID): it is copied with a fresh id, keeping its
      * spec, direction, and colour, then indexed. Returns the stored copy.
+     * Empty polygons (n === 2) are not stored: the input is returned as-is.
      */
     addPolygon(poly) {
+        if (poly.spec.n === 2)
+            return poly;
         const attached = new RegularPolygon(this.nextId++, poly.spec, this.geometry, {
             direction: poly.direction,
             colour: poly.colour,
@@ -1067,9 +1090,12 @@ class PolygonSet {
     }
     /**
      * Re-register an existing polygon instance under its original id (used
-     * to undo removals). Throws if the id is already occupied.
+     * to undo removals). Throws if the id is already occupied. Empty
+     * polygons are never stored, so they are returned unchanged.
      */
     restore(poly) {
+        if (poly.spec.n === 2)
+            return poly;
         if (this.items.has(poly.id)) {
             throw new Error(`id ${poly.id} is already in the set`);
         }
@@ -1103,23 +1129,35 @@ class PolygonSet {
     }
     /**
      * True iff a polygon with this encoding overlaps any stored polygon
-     * (positive-area intersection; mere touching does not count).
+     * (positive-area intersection; mere touching does not count). Empty
+     * polygons (n === 2) never overlap anything, so an empty query is false.
      */
     overlapsAny(spec) {
+        if (spec.n === 2)
+            return false;
         const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
         const box = this.geometry.bbox(verts);
         for (const item of this.index.search(box)) {
+            if (item.polygon.spec.n === 2)
+                continue;
             if (this.geometry.overlap(verts, item.polygon.vertices))
                 return true;
         }
         return false;
     }
-    /** All stored polygons overlapping the given encoding. */
+    /**
+     * All stored polygons overlapping the given encoding. An empty query
+     * (n === 2) returns none.
+     */
     findOverlapping(spec) {
+        if (spec.n === 2)
+            return [];
         const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
         const box = this.geometry.bbox(verts);
         const out = [];
         for (const item of this.index.search(box)) {
+            if (item.polygon.spec.n === 2)
+                continue;
             if (this.geometry.overlap(verts, item.polygon.vertices))
                 out.push(item.polygon);
         }
@@ -1137,8 +1175,12 @@ class PolygonSet {
     allOverlappingPairs() {
         const pairs = [];
         for (const item of this.items.values()) {
+            if (item.polygon.spec.n === 2)
+                continue;
             for (const cand of this.index.search(item)) {
                 if (cand.polygon.id <= item.polygon.id)
+                    continue;
+                if (cand.polygon.spec.n === 2)
                     continue;
                 if (this.geometry.overlap(item.polygon.vertices, cand.polygon.vertices)) {
                     pairs.push([item.polygon, cand.polygon]);
@@ -1234,9 +1276,12 @@ function defaultCurrent(geometry = new EuclideanGeometry()) {
 /**
  * Persist `poly` into `set`: delete every stored polygon it overlaps
  * (deletions recorded first), then store a copy. Returns the stored
- * copy, which becomes the new current.
+ * copy, which becomes the new current. Empty polygons (n === 2) are
+ * never stored: they are returned unchanged with no updates recorded.
  */
 function persist(poly, set, updates) {
+    if (poly.spec.n === 2)
+        return poly;
     for (const victim of set.findOverlapping(poly.spec)) {
         updates.push({ kind: "remove", polygon: victim });
         set.remove(victim.id);
@@ -1258,7 +1303,9 @@ function persist(poly, set, updates) {
  *    added to the set — after deleting any stored polygons it overlaps
  *    (deletions precede the addition in the update list). With
  *    leaveTrail cleared it only affects the current polygon.
- *  - "2": same, but creates the empty polygon (a line).
+ *  - "2": same, but creates the empty polygon (a line). Empty polygons
+ *    are never added to the set (and never collide), so "2" only moves
+ *    the current polygon.
  *  - "<" / ">": rotate the current polygon's direction left
  *    (counter-clockwise) / right (clockwise) by one edge.
  *    "," and "." are accepted as aliases (unshifted keys).
@@ -1270,6 +1317,11 @@ function persist(poly, set, updates) {
  *    is also persisted: its old overlapping copy is deleted and the
  *    re-coloured version added (so a recolour of a stored polygon
  *    appears in the updates as remove-then-add).
+ *  - '"': step the current colour forward through the permutation
+ *    (01234567)(89); "'": step it back through (07654321)(89). Like the
+ *    colour letters, each persists the current polygon when leaveTrail is
+ *    set. (The forward cycle runs red->orange->...->pink->red and swaps
+ *    the two greys; the back step is its inverse.)
  *  - "t": toggle the current polygon's leaveTrail (inherited by
  *    polygons grown from it). Default true.
  *  - "{": save the current polygon (position, direction, colour,
@@ -1288,6 +1340,51 @@ function persist(poly, set, updates) {
  *    a base-36 digit (0-9, then a=10 .. z=35). "+7A" runs bank A seven
  *    times; "+cB" runs bank B twelve. The target may instead be an
  *    anonymous block: "+5[4o5b]" splices "4o5b" five times.
+ *  - "mRS": mix — interleave the chunks of bank R (primary) with the
+ *    chunks of bank S (secondary), splicing the result in at the current
+ *    position. A chunk is one polygon instruction together with the
+ *    colour/turn/trail/brace instructions that follow it up to the next
+ *    polygon; a new chunk begins whenever a new polygon is introduced.
+ *    The secondary bank is cyclically replenished from its original
+ *    contents whenever it runs out; when the primary bank runs out,
+ *    exactly one more secondary chunk is appended and the mix ends.
+ *    Either operand may instead be an anonymous block: "m[...][...]".
+ *    E.g. bank A="5p5p5p5p", bank B="4o", "mAB" -> "5p4o5p4o5p4o5p4o".
+ *  - "fRS": format — re-chunk bank R (primary) using the colon pattern of
+ *    bank S (the format). The primary's own ":" markers are stripped and
+ *    each of its chunks supplies one polygon slot; bank S is split into
+ *    format units (honouring its colons) which cycle to decide how many
+ *    primary slots each group holds and where ":" is inserted. The primary
+ *    dictates the output length and the format repeats when it runs out.
+ *    Operands may be [blocks]: "f[+a[5]][3:3]" -> "5:55:55:55:55:5".
+ *  - "|R": mirror — execute the mirror of bank R (clockwise <-> counter-
+ *    clockwise). Every "<"/">" is swapped and an odd-sided digit gains a
+ *    compensating "<" (correcting the right-leaning default direction);
+ *    the result runs inline like "vR". Operand may be a [block].
+ *    E.g. bank A="46>46<", "|A" -> "46<46>"; A="454>5<" -> "45<4<5".
+ *  - "/R": backup — execute the reverse of bank R (walk the path back to
+ *    its start). The polygon chunks are emitted in reverse order with
+ *    every "<"/">" swapped and a compensating "<" after each odd-sided
+ *    digit. Operand may be a [block]. E.g. "/[44>44>4<46<4]" ->
+ *    "46>44>4<44<4"; "/A 2> vA 2>" returns the current to the origin line.
+ *  - "sL[TEXT]": store — write TEXT verbatim into bank slot L, replacing
+ *    its contents. Unlike "x" it runs nothing and leaves the current
+ *    polygon, the set and the history untouched. The text is the raw
+ *    contents of the following [...] block (which must have balanced []
+ *    and {}); e.g. "sA[+5[5<5>i]]" sets bank A to "+5[5<5>i]".
+ *  - "?TESTB1B2": conditional — evaluate TEST against the current state,
+ *    then splice in bank B1 (true) or B2 (false); each bank is a letter
+ *    A-Z or an anonymous [block]. TEST is: a digit (not 2) -> true when a
+ *    polygon of that many sides grown on the active edge would NOT
+ *    collide with the set; "t" -> true when the current polygon is
+ *    leaving a trail; a colour -> true when some OTHER polygon of that
+ *    colour overlaps the current polygon (the empty polygon is never
+ *    true). The test runs nothing; e.g. "?3[3p][y<3r]".
+ *  - ":": chunk glue. It has no drawing effect (inert like whitespace) but
+ *    is kept in the history, so when a bank is mixed with "m" the ":"
+ *    merges the chunk before it with the chunk after it into a single
+ *    chunk (e.g. "4o<:5<<i:4r" is one chunk), altering the interleave.
+
  *
  * Splicing happens at the current position, so the captured history
  * (what "x" stores) reflects the instructions as they actually ran.
@@ -1300,6 +1397,194 @@ function persist(poly, set, updates) {
  */
 /** Upper bound on total spliced instructions, guarding runaway recursion. */
 const MAX_EXPANSION = 1_000_000;
+/**
+ * Split a bank's instruction text into chunks. A chunk begins whenever a
+ * new polygon is introduced (a digit instruction); colour changes, turns,
+ * trail toggles and braces that follow belong to the current chunk. A
+ * leading run of non-digit instructions is attached to the first chunk.
+ * A ":" glues the chunk before it to the chunk after it, so the digit
+ * that follows a ":" continues the current chunk instead of starting a
+ * new one (several chunks may be joined with repeated ":"). An empty bank
+ * yields no chunks.
+ */
+function splitChunks(s) {
+    const out = [];
+    let cur = null;
+    let glue = false;
+    for (const ch of s) {
+        if (ch === ":") {
+            if (cur === null)
+                cur = "";
+            cur += ch;
+            glue = true;
+            continue;
+        }
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined) {
+            if (cur !== null && !glue) {
+                out.push(cur);
+                cur = null;
+            }
+            cur = (cur === null ? "" : cur) + ch;
+            glue = false;
+        }
+        else {
+            if (cur === null)
+                cur = "";
+            cur += ch;
+        }
+    }
+    if (cur !== null)
+        out.push(cur);
+    return out;
+}
+/**
+ * Interleave the primary bank's chunks with the secondary bank's chunks,
+ * starting with the primary. The secondary bank is cyclically replenished
+ * from its original contents whenever it runs out. When the primary bank
+ * runs out of chunks, exactly one more chunk from the secondary source is
+ * appended and the mix ends.
+ */
+function mixChunks(primary, secondary) {
+    if (primary.length === 0)
+        return "";
+    if (secondary.length === 0)
+        return primary.join("");
+    let out = "";
+    let ia = 0;
+    let ib = 0;
+    while (ia < primary.length) {
+        out += primary[ia];
+        ia++;
+        // After the last primary chunk this is the single "one more"
+        // secondary chunk; otherwise it is the interleaved pairing chunk.
+        out += secondary[ib % secondary.length];
+        ib++;
+        if (ia >= primary.length)
+            break;
+    }
+    return out;
+}
+/**
+ * Describe a format chunk as a count of polygon slots plus, for each gap
+ * between consecutive polygons, whether a ":" glued them. Only the digit
+ * and colon characters matter; everything else is ignored.
+ */
+function unitPattern(unit) {
+    const gaps = [];
+    let seen = false;
+    let colon = false;
+    for (const c of unit) {
+        if (c === ":") {
+            if (seen)
+                colon = true;
+        }
+        else if (SIDES_BY_INSTRUCTION[c] !== undefined) {
+            if (seen)
+                gaps.push(colon);
+            seen = true;
+            colon = false;
+        }
+    }
+    return { count: gaps.length + (seen ? 1 : 0), gaps };
+}
+/**
+ * Re-chunk the primary bank's chunks using the colon pattern of the
+ * secondary (format) bank. The primary's own ":" markers are stripped and
+ * each of its chunks supplies one polygon slot; the secondary is split
+ * into format units (honouring its colons) which are cycled to decide how
+ * many primary slots each group holds and where colons are inserted. The
+ * primary dictates the output length; the format repeats when it runs out.
+ */
+function formatChunks(primaryText, secondaryText) {
+    const prim = splitChunks(primaryText.replace(/:/g, ""));
+    if (prim.length === 0)
+        return "";
+    const units = splitChunks(secondaryText).map(unitPattern);
+    if (units.length === 0)
+        return prim.join("");
+    let out = "";
+    let ip = 0;
+    let iu = 0;
+    while (ip < prim.length) {
+        const { count, gaps } = units[iu % units.length];
+        iu++;
+        if (count <= 0)
+            continue;
+        const take = Math.min(count, prim.length - ip);
+        for (let g = 0; g < take; g++) {
+            if (g > 0 && gaps[g - 1])
+                out += ":";
+            out += prim[ip + g];
+        }
+        ip += take;
+    }
+    return out;
+}
+/**
+ * Mirror a bank's instruction text: swap every "<"/">" and append a
+ * compensating "<" after each odd-sided digit. The extra turn corrects
+ * the language's right-leaning default direction for odd polygons, so the
+ * mirrored program traces the counter-clockwise path. Adjacent "<>" pairs
+ * cancel during execution, as usual.
+ */
+function mirrorText(s) {
+    let out = "";
+    for (const c of s) {
+        if (c === "<")
+            out += ">";
+        else if (c === ">")
+            out += "<";
+        else {
+            out += c;
+            const ns = SIDES_BY_INSTRUCTION[c];
+            if (ns !== undefined && ns % 2 === 1)
+                out += "<";
+        }
+    }
+    return out;
+}
+/**
+ * Back up a bank's instruction text: reverse the order of its polygon
+ * chunks and swap every "<"/">" within them, appending a compensating "<"
+ * after each odd-sided digit (the same right-leaning-default correction
+ * the mirror needs). The result walks the path back to where it started,
+ * so "/A 2> vA 2>" always returns the current polygon to the origin line.
+ */
+function backupText(s) {
+    const chunks = splitChunks(s.replace(/:/g, ""));
+    const flipped = chunks.map((c) => {
+        let out = c.replace(/</g, "\u0001").replace(/>/g, "<").replace(/\u0001/g, ">");
+        for (const ch of c) {
+            const ns = SIDES_BY_INSTRUCTION[ch];
+            if (ns !== undefined) {
+                if (ns % 2 === 1)
+                    out += "<";
+                break;
+            }
+        }
+        return out;
+    });
+    return flipped.reverse().join("");
+}
+/**
+ * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank letter A-Z, or an
+ * anonymous [block] which is expanded to its instruction history on a
+ * throwaway set (resolving nested +, v, m, f and <> cancellations).
+ * Returns the operand text and the index of its final token.
+ */
+function readOperand(prog, j, seed, cmd) {
+    const t = prog[j];
+    if (t === "[") {
+        const end = findBlockEnd(prog, j);
+        const inner = prog.slice(j + 1, end).join("");
+        const expanded = execute(seed, inner, new PolygonSet(seed.geometry));
+        return { text: expanded.history, end };
+    }
+    if (t !== undefined && t >= "A" && t <= "Z") {
+        return { text: bank[t.charCodeAt(0) - 65], end: j };
+    }
+    throw new TileDriveError(`'${cmd}' operands must be bank letters A-Z or [blocks]`);
+}
 /** Index of the ']' matching the '[' at `start` (depth-aware). */
 function findBlockEnd(prog, start) {
     let d = 0;
@@ -1360,6 +1645,12 @@ function execute(current, script, set) {
     for (let i = 0; i < prog.length; i++) {
         const ch = prog[i];
         if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+            continue;
+        }
+        if (ch === ":") {
+            // Chunk glue: inert for drawing (like whitespace), but preserved in
+            // history so a later "m" can merge the surrounding chunks.
+            history += ":";
             continue;
         }
         if (ch === "{") {
@@ -1440,6 +1731,180 @@ function execute(current, script, set) {
             prog.splice(i + 1, 0, ...copies);
             continue;
         }
+        if (ch === "m") {
+            // Mix: interleave the chunks of two banks. The first operand names
+            // the primary source, the second the secondary source. Each operand
+            // is a bank letter A-Z or an anonymous [block] (like "+N").
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o1 = readOperand(prog, i + 1, seed, "m");
+            const o2 = readOperand(prog, o1.end + 1, seed, "m");
+            const mixed = mixChunks(splitChunks(o1.text), splitChunks(o2.text));
+            const content = mixed.split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            // Drop the two operand tokens and splice the mixed program in
+            // right after the 'm' (which stays in place and is skipped).
+            prog.splice(i + 1, o2.end - i, ...content);
+            continue;
+        }
+        if (ch === "f") {
+            // Format: re-chunk the primary bank using the colon pattern of the
+            // secondary (format) bank. The primary's own ":" markers are dropped
+            // and the secondary cycles; the primary dictates the output length.
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o1 = readOperand(prog, i + 1, seed, "f");
+            const o2 = readOperand(prog, o1.end + 1, seed, "f");
+            const formatted = formatChunks(o1.text, o2.text);
+            const content = formatted.split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o2.end - i, ...content);
+            continue;
+        }
+        if (ch === "|") {
+            // Mirror: execute the mirror of one bank (clockwise <-> counter-
+            // clockwise). Operand is a bank letter A-Z or an anonymous [block].
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o = readOperand(prog, i + 1, seed, "|");
+            const content = mirrorText(o.text).split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o.end - i, ...content);
+            continue;
+        }
+        if (ch === "/") {
+            // Backup: execute the reverse path of one bank (clockwise <->
+            // counter-clockwise walk-back). Operand is a bank letter A-Z or a
+            // [block]. "/A 2> vA 2>" returns the current to the origin line.
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o = readOperand(prog, i + 1, seed, "/");
+            const content = backupText(o.text).split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o.end - i, ...content);
+            continue;
+        }
+        if (ch === "s") {
+            // Store: dump literal text into a bank slot verbatim, without
+            // touching the current polygon, the set, or the history. The text
+            // is the contents of a [...] block following the bank letter and
+            // must have balanced [] and {}.
+            const letter = prog[++i];
+            if (letter === undefined || letter < "A" || letter > "Z") {
+                throw new TileDriveError("'s' must be followed by a bank letter A-Z");
+            }
+            if (prog[i + 1] !== "[") {
+                throw new TileDriveError("'sL' must be followed by a [text] block");
+            }
+            const end = findBlockEnd(prog, i + 1);
+            const text = prog.slice(i + 2, end).join("");
+            let square = 0;
+            let brace = 0;
+            for (const c of text) {
+                if (c === "[")
+                    square++;
+                else if (c === "]") {
+                    if (--square < 0) {
+                        throw new TileDriveError("unbalanced '[' in stored text");
+                    }
+                }
+                else if (c === "{")
+                    brace++;
+                else if (c === "}") {
+                    if (--brace < 0) {
+                        throw new TileDriveError("unbalanced '{' in stored text");
+                    }
+                }
+            }
+            if (square !== 0 || brace !== 0) {
+                throw new TileDriveError("unbalanced brackets in stored text");
+            }
+            bank[letter.charCodeAt(0) - 65] = text;
+            i = end; // skip the whole block; nothing is executed
+            continue;
+        }
+        if (ch === "?") {
+            // Conditional: probe the state, then splice in one of two banks.
+            // Test kinds: a digit (not 2) -> grow that polygon on the active
+            // edge and run the first bank if it would NOT collide (else the
+            // second); "t" -> run the first bank if the current polygon is
+            // leaving a trail; a colour -> run the first bank if any OTHER
+            // polygon of that colour overlaps the current polygon (the empty
+            // polygon never matches). The test itself runs nothing.
+            const test = prog[++i];
+            if (test === undefined) {
+                throw new TileDriveError("'?' must be followed by a test");
+            }
+            let cond;
+            if (test === "t") {
+                cond = cur.leaveTrail;
+            }
+            else if (test === "2") {
+                throw new TileDriveError("'?' test digit cannot be 2");
+            }
+            else if (SIDES_BY_INSTRUCTION[test] !== undefined) {
+                const [from, to] = cur.edge();
+                const probe = {
+                    a: to,
+                    b: from,
+                    n: SIDES_BY_INSTRUCTION[test],
+                };
+                cond = set.findOverlapping(probe).length === 0;
+            }
+            else if (COLOUR_BY_INSTRUCTION[test] !== undefined) {
+                const want = COLOUR_BY_INSTRUCTION[test];
+                cond = set
+                    .findOverlapping(cur.spec)
+                    .some((p) => p.id !== cur.id && p.colour === want);
+            }
+            else {
+                throw new TileDriveError("'?' must be followed by a digit (not 2), 't', or a colour");
+            }
+            const readBank = (j) => {
+                const t = prog[j];
+                if (t === "[") {
+                    const end = findBlockEnd(prog, j);
+                    return { chars: prog.slice(j + 1, end), end };
+                }
+                if (t !== undefined && t >= "A" && t <= "Z") {
+                    return { chars: bank[t.charCodeAt(0) - 65].split(""), end: j };
+                }
+                throw new TileDriveError("'?' must be followed by two banks (A-Z or [blocks])");
+            };
+            const o1 = readBank(i + 1);
+            const o2 = readBank(o1.end + 1);
+            const chosen = cond ? o1.chars : o2.chars;
+            spliced += chosen.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o2.end - i, ...chosen);
+            continue;
+        }
         if (ch === "x") {
             flushRotate();
             const letter = prog[++i];
@@ -1505,6 +1970,15 @@ function execute(current, script, set) {
                 cur = persist(cur, set, updates);
             continue;
         }
+        if (ch === '"' || ch === "'") {
+            flushRotate();
+            history += ch;
+            const step = ch === '"' ? COLOUR_STEP_UP : COLOUR_STEP_DOWN;
+            cur.changeColour(step[cur.colour]);
+            if (cur.leaveTrail)
+                cur = persist(cur, set, updates);
+            continue;
+        }
         const ns = SIDES_BY_INSTRUCTION[ch];
         if (ns === undefined) {
             throw new TileDriveError(`unknown instruction '${ch}'`);
@@ -1525,7 +1999,7 @@ function execute(current, script, set) {
             cur = grown;
     }
     flushRotate();
-    return { current: cur, updates };
+    return { current: cur, updates, history };
 }
 /**
  * Reverse a list of updates from execute(), restoring the set's prior

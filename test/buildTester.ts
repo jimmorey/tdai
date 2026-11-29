@@ -87,8 +87,9 @@ const page = `<!DOCTYPE html>
 </header>
 <div id="help">
   <code>3-9 0 1</code> sides · <code>&lt; &gt;</code> (or <code>, .</code>) rotate ·
-  <code>r o y g l b p i a k</code> colours · <code>t</code> trail ·
-  <code>{ }</code> branch · <code>vA xA</code> banks · <code>+7A +5[..] [..]</code> repeats ·
+  <code>r o y g l b p i a k</code> colours · <code>" '</code> step colour · <code>t</code> trail ·
+  <code>{ }</code> branch ·   <code>vA xA</code> banks · <code>+7A +5[..] [..]</code> repeats ·   <code>sA[..]</code> store · <code>?3[..][..]</code> conditional ·
+  <code>mAB</code> mix ·   <code>fAB</code> format ·   <code>|A</code> mirror · <code>/A</code> backup · <code>:</code> glue chunks ·
   <code>2</code> line
 </div>
 <div id="stats"></div>
@@ -149,5 +150,19 @@ ${bundle}
 `;
 
 const outPath = new URL("TDTest.html", root);
+
+// Offline guard: the page must run straight from file:// with no network
+// access. Reject any external resource reference. The SVG XML namespace
+// URI is an identifier (never fetched), so it is allowed.
+const externalUrls = (page.match(/https?:\/\/[^\s"'<>)]+/g) ?? []).filter(
+  (u) => u !== "http://www.w3.org/2000/svg",
+);
+const externalTags = page.match(/<script[^>]*\bsrc\s*=|<link\b[^>]*\bhref\s*=|type="module"|\bimport\s*\(/gi) ?? [];
+if (externalUrls.length || externalTags.length) {
+  throw new Error(
+    `TDTest.html is not self-contained.\nURLs: ${externalUrls.join(", ") || "none"}\nTags: ${externalTags.join(" | ") || "none"}`,
+  );
+}
+
 writeFileSync(outPath, page, "utf8");
-console.log(`wrote ${outPath.pathname} (${page.length} bytes)`);
+console.log(`wrote ${outPath.pathname} (${page.length} bytes, self-contained)`);

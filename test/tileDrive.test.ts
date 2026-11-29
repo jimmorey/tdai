@@ -10,6 +10,11 @@ import {
   undo,
   bank,
   resetBank,
+  splitChunks,
+  mixChunks,
+  formatChunks,
+  mirrorText,
+  backupText,
   TileDriveError,
   type Update,
 } from "../src/tileDrive.js";
@@ -82,14 +87,14 @@ describe("execute: digits create polygons", () => {
     assert.equal(b.current.n, 11);
   });
 
-  it('"2" adds a line that never triggers deletions', () => {
+  it('"2" creates a line that is never stored', () => {
     const set = new PolygonSet(G);
     execute(defaultCurrent(G), "4", set); // a square already stored
     const { current, updates } = execute(defaultCurrent(G), "2", set);
     assert.equal(current.n, 2);
-    assert.equal(updates.length, 1);
-    assert.equal(updates[0].kind, "add");
-    assert.equal(set.size, 2); // square + line
+    assert.equal(current.id, UNATTACHED_ID);
+    assert.equal(updates.length, 0);
+    assert.equal(set.size, 1); // square only; the line is not added
   });
 
   it("colour is carried from the current polygon", () => {
@@ -562,5 +567,373 @@ describe("bank: v and x instructions", () => {
     assert.throws(() => execute(defaultCurrent(G), "+5!", set), TileDriveError);
     assert.throws(() => execute(defaultCurrent(G), "+5[4o", set), TileDriveError);
     assert.equal(set.size, 0);
+  });
+});
+
+describe("mix: chunking helpers", () => {
+  it("splitChunks starts a chunk at each polygon", () => {
+    assert.deepEqual(splitChunks("5p5p5p5p"), ["5p", "5p", "5p", "5p"]);
+    assert.deepEqual(splitChunks("5p<5p>"), ["5p<", "5p>"]);
+    assert.deepEqual(splitChunks("3r3<i"), ["3r", "3<i"]);
+    assert.deepEqual(splitChunks(""), []);
+  });
+
+  it("mixChunks interleaves, replenishing the secondary and adding one more", () => {
+    assert.equal(
+      mixChunks(splitChunks("5p5p5p5p"), splitChunks("4o")),
+      "5p4o5p4o5p4o5p4o",
+    );
+    assert.equal(
+      mixChunks(splitChunks("5p<5p>5p<5p>5p<5p>5p<5p>5p<5p>"), splitChunks("3r3<i")),
+      "5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i",
+    );
+    assert.equal(mixChunks([], ["x"]), "");
+  });
+});
+
+describe("execute: the m (mix) instruction", () => {
+  it("mixes two named banks: +4[5p] xA 4o xB mAB", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "+4[5p] xA 4o xB mAB xC", set);
+    assert.equal(bank[2], "5p4o5p4o5p4o5p4o");
+  });
+
+  it("mixes two anonymous banks", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "m[+5[5p<5p>]][3r3<i] xA", set);
+    assert.equal(
+      bank[0],
+      "5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i",
+    );
+  });
+
+  it("mix grows the expected polygons (4 pentagons + 4 squares)", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "+4[5p] xA 4o xB mAB", set);
+    assert.equal(set.list().filter((p) => p.n === 5).length, 4);
+    assert.equal(set.list().filter((p) => p.n === 4).length, 4);
+  });
+
+  it("m must be followed by two bank letters or blocks", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    assert.throws(() => execute(defaultCurrent(G), "m", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "mA", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "mA!", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "m[4o", set), TileDriveError);
+  });
+});
+
+describe("chunk glue: the : instruction", () => {
+  it("splitChunks merges chunks joined by a colon", () => {
+    assert.deepEqual(splitChunks("5>r:5p5i<:5r"), ["5>r:5p", "5i<:5r"]);
+    assert.deepEqual(splitChunks("4o<:5<<i:4r"), ["4o<:5<<i:4r"]);
+  });
+
+  it("mix honours the glue to alter the interleave", () => {
+    assert.equal(
+      mixChunks(splitChunks("5>r:5p5i<:5r"), splitChunks("4o")),
+      "5>r:5p4o5i<:5r4o",
+    );
+  });
+
+  it("colon is inert for drawing but kept in history", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const a = new PolygonSet(G);
+    execute(defaultCurrent(G), "5:5", set); // glued markers ignored by draw
+    execute(defaultCurrent(G), "55", a);
+    assert.deepEqual(set.toSpecs(), a.toSpecs());
+    resetBank();
+    const set2 = new PolygonSet(G);
+    execute(defaultCurrent(G), "5:5xA", set2);
+    assert.equal(bank[0], "5:5"); // colon survives into the bank
+  });
+
+  it("named-bank mix with glue", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "5>r:5p5i<:5r xA 4o xB mAB xC", set);
+    assert.equal(bank[2], "5>r:5p4o5i<:5r4o");
+  });
+});
+
+describe("colour step: the \" and ' instructions", () => {
+  const UP = '"';
+  const DOWN = "'";
+
+  it("increments via (01234567)(89)", () => {
+    const got: number[] = [];
+    for (let c = 0; c < 10; c++) {
+      const start = defaultCurrent(G);
+      start.changeColour(c);
+      got.push(execute(start, UP, new PolygonSet(G)).current.colour);
+    }
+    assert.deepEqual(got, [1, 2, 3, 4, 5, 6, 7, 0, 9, 8]);
+  });
+
+  it("decrements via (07654321)(89)", () => {
+    const got: number[] = [];
+    for (let c = 0; c < 10; c++) {
+      const start = defaultCurrent(G);
+      start.changeColour(c);
+      got.push(execute(start, DOWN, new PolygonSet(G)).current.colour);
+    }
+    assert.deepEqual(got, [7, 0, 1, 2, 3, 4, 5, 6, 9, 8]);
+  });
+
+  it("are inverses: up then down (and down then up) restore the colour", () => {
+    for (let c = 0; c < 10; c++) {
+      const a = defaultCurrent(G);
+      a.changeColour(c);
+      assert.equal(execute(a, UP + DOWN, new PolygonSet(G)).current.colour, c);
+      const b = defaultCurrent(G);
+      b.changeColour(c);
+      assert.equal(execute(b, DOWN + UP, new PolygonSet(G)).current.colour, c);
+    }
+  });
+
+  it("persist a stored polygon as remove-then-add like a recolour", () => {
+    const set = new PolygonSet(G);
+    const { updates } = execute(defaultCurrent(G), `5${UP}`, set);
+    assert.deepEqual(updates.map((u) => u.kind), ["add", "remove", "add"]);
+    assert.equal(set.list()[0].colour, 1);
+  });
+});
+
+describe("store: the s instruction", () => {
+  it("dumps verbatim text into a bank without running it", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { current } = execute(defaultCurrent(G), "sA[+5[5<5>i]]", set);
+    assert.equal(bank[0], "+5[5<5>i]");
+    assert.equal(set.size, 0); // nothing executed
+    assert.equal(current.spec.n, 2); // current untouched
+  });
+
+  it("leaves the history untouched", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "5 sA[x] 5 xB", set);
+    assert.equal(bank[1], "55"); // sA contributed nothing to history
+    assert.equal(bank[0], "x");
+  });
+
+  it("replaces the slot and accepts balanced braces", () => {
+    resetBank();
+    bank[1] = "old";
+    execute(defaultCurrent(G), "sB[{4o}]", new PolygonSet(G));
+    assert.equal(bank[1], "{4o}");
+  });
+
+  it("rejects unbalanced brackets in the stored text", () => {
+    resetBank();
+    assert.throws(() => execute(defaultCurrent(G), "sA[5{]5}", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "sA[5[", new PolygonSet(G)), TileDriveError);
+  });
+
+  it("rejects malformed s", () => {
+    resetBank();
+    assert.throws(() => execute(defaultCurrent(G), "s", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "s1[5]", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "sA", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "sA5]", new PolygonSet(G)), TileDriveError);
+  });
+});
+
+describe("conditional: the ? instruction", () => {
+  it("digit test picks first bank when growth would not collide", () => {
+    const set = new PolygonSet(G);
+    const { current } = execute(defaultCurrent(G), "4?4[5][3]", set);
+    assert.equal(current.n, 5);
+  });
+
+  it("digit test picks second bank when growth would collide", () => {
+    const set = new PolygonSet(G);
+    const { current } = execute(defaultCurrent(G), "44<<?4[5][3]", set);
+    assert.equal(current.n, 3);
+  });
+
+  it("t test branches on the trail flag", () => {
+    const a = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "4?t[5][3]", a).current.n, 5);
+    const b = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "4t?t[5][3]", b).current.n, 3);
+  });
+
+  it("?t[][t] forces the trail on either way", () => {
+    const on = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "?t[][t]", on).current.leaveTrail, true);
+    const off = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "t?t[][t]", off).current.leaveTrail, true);
+  });
+
+  it("colour test branches on overlapping colour", () => {
+    const set = new PolygonSet(G);
+    set.add({ a: { x: 0, y: 1 }, b: { x: 1, y: 1 }, n: 4 }, { colour: 0 }); // red
+    const mk = () =>
+      new RegularPolygon(
+        UNATTACHED_ID,
+        { a: { x: 0.5, y: 0.5 }, b: { x: 1.5, y: 0.5 }, n: 4 },
+        G,
+        { colour: 1, leaveTrail: false },
+      );
+    assert.equal(execute(mk(), "?r[5][3]", set).current.n, 5); // red overlaps
+    assert.equal(execute(mk(), "?b[5][3]", set).current.n, 3); // no blue
+  });
+
+  it("colour test is false for the empty polygon", () => {
+    const set = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "?r[5][3]", set).current.n, 3);
+  });
+
+  it("runs nothing for the test and records only the chosen bank", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { history } = execute(defaultCurrent(G), "4?4[5][3]", set);
+    assert.equal(history, "45"); // the ? and its banks are not recorded
+    assert.equal(set.size, 2); // square + pentagon, not the triangle
+  });
+
+  it("supports letter banks and malformed input throws", () => {
+    resetBank();
+    bank[0] = "5";
+    bank[1] = "3";
+    const set = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "4?4AB", set).current.n, 5);
+    assert.throws(() => execute(defaultCurrent(G), "?2[A][B]", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "?", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "?x[A][B]", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "?3[A]", new PolygonSet(G)), TileDriveError);
+  });
+});
+
+describe("format: the f instruction", () => {
+  it("applies the secondary colon pattern cyclically", () => {
+    assert.equal(formatChunks("5555555555", "3:3"), "5:55:55:55:55:5");
+  });
+
+  it("cycles multiple format units", () => {
+    assert.equal(formatChunks("555555", "3:33"), "5:555:55");
+  });
+
+  it("strips the primary's own colons", () => {
+    assert.equal(formatChunks("5:5:5", "3"), "555");
+  });
+
+  it("handles empty primary and empty format", () => {
+    assert.equal(formatChunks("", "3:3"), "");
+    assert.equal(formatChunks("555", ""), "555");
+  });
+
+  it("execute: anonymous banks", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { history } = execute(defaultCurrent(G), "f[+a[5]][3:3]", set);
+    assert.equal(history, "5:55:55:55:55:5");
+  });
+
+  it("execute: named banks", () => {
+    resetBank();
+    bank[0] = "5555555555";
+    bank[1] = "3:3";
+    const set = new PolygonSet(G);
+    assert.equal(execute(defaultCurrent(G), "fAB", set).history, "5:55:55:55:55:5");
+  });
+
+  it("malformed f throws", () => {
+    resetBank();
+    assert.throws(() => execute(defaultCurrent(G), "f", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "fA", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "fA!", new PolygonSet(G)), TileDriveError);
+  });
+});
+
+describe("mirror: the | instruction", () => {
+  it("mirrorText swaps turns and compensates odd digits", () => {
+    assert.equal(mirrorText("46>46<"), "46<46>");
+    assert.equal(mirrorText("454>5<"), "45<4<5<>");
+    assert.equal(mirrorText("444"), "444");
+  });
+
+  it("even-only bank mirrors by swapping turns", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { history } = execute(defaultCurrent(G), "46>46< xA |A", set);
+    assert.equal(history, "46<46>");
+  });
+
+  it("odd bank mirrors with the default-direction correction", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { history } = execute(defaultCurrent(G), "454>5< xA |A", set);
+    assert.equal(history, "45<4<5"); // trailing <> cancels during execution
+  });
+
+  it("accepts an anonymous block operand", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { history } = execute(defaultCurrent(G), "|[46>46<]", set);
+    assert.equal(history, "46<46>");
+  });
+
+  it("produces a geometric reflection of the original", () => {
+    const a = new PolygonSet(G);
+    execute(defaultCurrent(G), "44<44", a);
+    const b = new PolygonSet(G);
+    execute(defaultCurrent(G), "|[44<44]", b);
+    const refl = (polys: { bbox: { minX: number; minY: number; maxX: number; maxY: number }; n: number }[]) =>
+      polys
+        .map((r) => [-r.bbox.maxX, r.bbox.minY, -r.bbox.minX, r.bbox.maxY, r.n])
+        .map((v) => v.map((x) => Math.round(x * 1000) / 1000))
+        .sort();
+    // b equals a reflected across the y-axis (x -> -x)
+    assert.deepEqual(b.list().map((p) => [p.bbox.minX, p.bbox.minY, p.bbox.maxX, p.bbox.maxY, p.n]).map((v) => v.map((x) => Math.round(x * 1000) / 1000)).sort(), refl(a.list()));
+  });
+
+  it("malformed | throws", () => {
+    resetBank();
+    assert.throws(() => execute(defaultCurrent(G), "|", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "|1", new PolygonSet(G)), TileDriveError);
+  });
+});
+
+describe("backup: the / instruction", () => {
+  const atOrigin = (cur: RegularPolygon<Vec2>): boolean => {
+    if (cur.spec.n !== 2) return false;
+    const pts = cur.vertices
+      .map((p) => [Math.round(p.x * 1e4) / 1e4, Math.round(p.y * 1e4) / 1e4])
+      .sort();
+    return JSON.stringify(pts) === JSON.stringify([[-0.5, 0], [0.5, 0]]);
+  };
+
+  it("reverses chunks and swaps turns", () => {
+    assert.equal(backupText("44>44>4<46<4"), "46>44>4<44<4");
+  });
+
+  it("execute: anonymous block", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { history } = execute(defaultCurrent(G), "/[44>44>4<46<4]", set);
+    assert.equal(history, "46>44>4<44<4");
+  });
+
+  it("satisfies the identity /A 2> vA 2> -> origin (even and odd banks)", () => {
+    for (const A of ["44>44>4<46<4", "5", "454>5<", "3<3<3", "5>5>5>5", "4<4<4", "6<6<6<6", "44<<44"]) {
+      resetBank();
+      bank[0] = A;
+      const set = new PolygonSet(G);
+      const { current } = execute(defaultCurrent(G), "/A 2> vA 2>", set);
+      assert.ok(atOrigin(current), `identity failed for ${JSON.stringify(A)}`);
+    }
+  });
+
+  it("malformed / throws", () => {
+    resetBank();
+    assert.throws(() => execute(defaultCurrent(G), "/", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "/1", new PolygonSet(G)), TileDriveError);
   });
 });
