@@ -2459,9 +2459,9 @@ globalThis.TDAI = {
       minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
       maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
     }
-    // 5x5 world-unit minimum window centred on the origin.
-    const halfX = Math.max(2.5, -minX, maxX);
-    const halfY = Math.max(2.5, -minY, maxY);
+    // 10x10 world-unit minimum window centred on the origin.
+    const halfX = Math.max(5, -minX, maxX);
+    const halfY = Math.max(5, -minY, maxY);
     const pad = 28;
     const availW = canvas.width / dpr - 2 * pad;
     const availH = canvas.height / dpr - 2 * pad;
