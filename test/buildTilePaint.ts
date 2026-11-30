@@ -773,6 +773,48 @@ ${bundle}
     return d;
   }
 
+  // Remove redundant brace nesting introduced by drag insertion. A group
+  // "{ B }" whose body B is nothing but complete sibling groups
+  // "{..}{..}..." saves the current polygon, runs a sequence that already
+  // restores it, and restores it again — so the outer pair is redundant
+  // and both tokens can be dropped. Applied repeatedly to a fixpoint.
+  // The caret index is adjusted for the removed tokens and returned.
+  function simplifyBranches(caret) {
+    for (let pass = 0; pass < 1000; pass++) {
+      const pair = findRedundantPair();
+      if (!pair) break;
+      tokens.splice(pair.close, 1);   // drop the "}" first (higher index)
+      tokens.splice(pair.open, 1);    // then the "{"
+      if (pair.open < caret) caret--;
+      if (pair.close < caret) caret--;
+    }
+    return caret;
+  }
+
+  // Find the first redundant outer brace pair. Returns {open, close} (current
+  // indices) or null.
+  function findRedundantPair() {
+    const stack = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const ch = tokens[i];
+      if (ch === "{") {
+        stack.push({ open: i, pure: true });
+      } else if (ch === "}") {
+        const top = stack.pop();
+        if (!top) continue;
+        // "pure" means the body held only complete sibling groups (or was
+        // empty): running it leaves the current polygon unchanged, so the
+        // surrounding braces do nothing.
+        if (top.pure) return { open: top.open, close: i };
+      } else {
+        // A bare instruction at this level changes the current polygon, so
+        // this group's body is not pure.
+        if (stack.length) stack[stack.length - 1].pure = false;
+      }
+    }
+    return null;
+  }
+
   // ---- Pointer handling --------------------------------------------
   function localPoint(ev) {
     const r = canvas.getBoundingClientRect();
@@ -878,6 +920,8 @@ ${bundle}
     // Splice the branch in as the origin's last child (wrapping its
     // existing continuation if needed); it returns the caret position.
     cursor = insertBranch(k, program);
+    // Tidy up any redundant brace nesting the insertion introduced.
+    cursor = simplifyBranches(cursor);
     refresh();
     scrollCaretIntoView();
   }
