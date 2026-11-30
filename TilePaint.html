@@ -2990,9 +2990,11 @@ globalThis.TDAI = {
     let delta = ((targetEdge - originDir) % originN + originN) % originN;
     const turns = delta <= originN - delta ? ">".repeat(delta) : "<".repeat(originN - delta);
 
-    // The branches carries the origin's colour/trail (already current at
+    // The branch carries the origin's colour/trail (already current at
     // that point), so no colour/trail instruction is needed.
-    const digit = String(d.sides);
+    // Side count -> instruction digit: "2".."9" for 2..9 sides, "0" for 10
+    // (decagon) and "1" for 11 (hendecagon) — each a single character.
+    const digit = d.sides < 10 ? String(d.sides) : String(d.sides - 10);
     const program = turns + digit;
 
     // Splice the branch in as the origin's last child (wrapping its
