@@ -20,7 +20,9 @@
     "pretest": "npm run build",
     "test": "node --test dist/test/*.test.js",
     "simple": "npm run build && node dist/test/simpleTests.js",
-    "tester": "npm run build && node dist/test/buildTester.js"
+    "tester": "npm run build && node dist/test/buildTester.js",
+    "drive": "npm run build && node dist/test/buildDrive.js",
+    "tilepaint": "npm run build && node dist/test/buildTilePaint.js"
   },
   "keywords": [
     "geometry",

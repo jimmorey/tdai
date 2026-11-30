@@ -1,0 +1,2692 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Drive — interactive tileDrive</title>
+<style>
+  :root { --accent: #e11d48; --ink: #111827; --muted: #6b7280; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; font-family: system-ui, sans-serif;
+    background: #f5f5f7; color: var(--ink); overflow: hidden;
+  }
+  #help {
+    padding: 5px 14px; font-size: 12px; color: var(--muted);
+    background: #fafafa; border-bottom: 1px solid #eee; white-space: nowrap;
+    overflow-x: auto;
+  }
+  #help code { background: #eee; padding: 1px 4px; border-radius: 3px; color: #374151; }
+  #help .key { color: var(--accent); font-weight: 600; }
+  #stage { position: relative; flex: 1; overflow: hidden; display: flex; }
+  #canvas { flex: 1; display: block; background: #fff; }
+  #panel {
+    border-top: 2px solid #d1d5db; background: #fff; padding: 10px 14px 30px;
+    position: relative; min-height: 92px; box-sizing: border-box;
+  }
+  #panel-label {
+    font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 6px;
+  }
+  #script {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 20px; line-height: 1.5; white-space: pre-wrap; word-break: break-all;
+    min-height: 30px; caret-color: transparent;
+  }
+  .tok { white-space: pre; }
+  .tok-dig { color: var(--accent); font-weight: 700; }
+  .tok-col { color: #2563eb; font-weight: 700; }
+  .tok-trn { color: #7c3aed; font-weight: 700; }
+  .tok-oth { color: #374151; }
+  .caret {
+    display: inline-block; width: 2px; height: 1.15em; vertical-align: -0.15em;
+    background: var(--ink); animation: blink 1s step-end infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  #empty-note {
+    position: absolute; color: #9ca3af; font-size: 13px; pointer-events: none;
+    transition: opacity 0.3s; top: 12px; left: 14px;
+  }
+  #build {
+    position: absolute; display: none; z-index: 5;
+    background: #1f2937; color: #f9fafb; border-radius: 8px;
+    padding: 8px 12px; font-family: ui-monospace, monospace; font-size: 18px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.28); pointer-events: none;
+  }
+  #build.show { display: block; }
+  #build .hint { font-size: 12px; color: #9ca3af; margin-left: 8px; font-style: italic; }
+  #build .partial { font-weight: 700; color: #fde047; }
+  #build .car { display: inline-block; width: 2px; height: 1.1em; vertical-align: -0.15em; background: #fde047; animation: blink 1s step-end infinite; }
+  #build.bad .partial { color: #fca5a5; }
+  #build.bad { background: #7f1d1d; }
+  #status {
+    padding: 4px 14px; font-size: 12px; color: #374151; background: #fff;
+    border-top: 1px solid #eee; min-height: 16px; font-family: ui-monospace, monospace;
+  }
+  #status.error { color: #b00020; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="help">
+  <code>0-9</code> polygon · <code>r o y g l b p i a k</code> colour ·
+  <code>&gt; &lt; . ,</code> turn · <code>t</code> trail · <code>{ }</code> branch ·
+  <code>" '</code> step colour · <code>:</code> glue ·
+  <code>x v</code>bank · <code>+</code>repeat · <code>s</code>store · <code>m</code>mix ·
+  <code>f</code>format · <code>|</code>mirror · <code>/</code>backup · <code>?</code>cond ·
+  <code>[</code>block · <span class="key">Esc</span> cancels a partial instruction
+</div>
+<div id="stage">
+  <canvas id="canvas"></canvas>
+  <div id="empty-note">type a tileDrive instruction to begin</div>
+</div>
+<div id="panel">
+  <div id="panel-label">tileDrive &rarr; execute()</div>
+  <div id="script"></div>
+</div>
+<div id="status"></div>
+<div id="build"></div>
+<script>
+(function () {
+(function (global, factory) {
+typeof exports === 'object' && typeof module !== 'undefined' ? module.exports = factory() :
+typeof define === 'function' && define.amd ? define(factory) :
+(global = typeof globalThis !== 'undefined' ? globalThis : global || self, global.RBush = factory());
+})(this, (function () { 'use strict';
+
+/**
+ * Rearranges items so that all items in the [left, k] are the smallest.
+ * The k-th element will have the (k - left + 1)-th smallest value in [left, right].
+ *
+ * @template T
+ * @param {T[]} arr the array to partially sort (in place)
+ * @param {number} k middle index for partial sorting (as defined above)
+ * @param {number} [left=0] left index of the range to sort
+ * @param {number} [right=arr.length-1] right index
+ * @param {(a: T, b: T) => number} [compare = (a, b) => a - b] compare function
+ */
+function quickselect(arr, k, left = 0, right = arr.length - 1, compare = defaultCompare) {
+
+    while (right > left) {
+        if (right - left > 600) {
+            const n = right - left + 1;
+            const m = k - left + 1;
+            const z = Math.log(n);
+            const s = 0.5 * Math.exp(2 * z / 3);
+            const sd = 0.5 * Math.sqrt(z * s * (n - s) / n) * (m - n / 2 < 0 ? -1 : 1);
+            const newLeft = Math.max(left, Math.floor(k - m * s / n + sd));
+            const newRight = Math.min(right, Math.floor(k + (n - m) * s / n + sd));
+            quickselect(arr, k, newLeft, newRight, compare);
+        }
+
+        const t = arr[k];
+        let i = left;
+        /** @type {number} */
+        let j = right;
+
+        swap(arr, left, k);
+        if (compare(arr[right], t) > 0) swap(arr, left, right);
+
+        while (i < j) {
+            swap(arr, i, j);
+            i++;
+            j--;
+            while (compare(arr[i], t) < 0) i++;
+            while (compare(arr[j], t) > 0) j--;
+        }
+
+        if (compare(arr[left], t) === 0) swap(arr, left, j);
+        else {
+            j++;
+            swap(arr, j, right);
+        }
+
+        if (j <= k) left = j + 1;
+        if (k <= j) right = j - 1;
+    }
+}
+
+/**
+ * @template T
+ * @param {T[]} arr
+ * @param {number} i
+ * @param {number} j
+ */
+function swap(arr, i, j) {
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+}
+
+/**
+ * @template T
+ * @param {T} a
+ * @param {T} b
+ * @returns {number}
+ */
+function defaultCompare(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+class RBush {
+    constructor(maxEntries = 9) {
+        // max entries in a node is 9 by default; min node fill is 40% for best performance
+        this._maxEntries = Math.max(4, maxEntries);
+        this._minEntries = Math.max(2, Math.ceil(this._maxEntries * 0.4));
+        this.clear();
+    }
+
+    all() {
+        return this._all(this.data, []);
+    }
+
+    search(bbox) {
+        let node = this.data;
+        const result = [];
+
+        if (!intersects(bbox, node)) return result;
+
+        const toBBox = this.toBBox;
+        const nodesToSearch = [];
+
+        while (node) {
+            for (let i = 0; i < node.children.length; i++) {
+                const child = node.children[i];
+                const childBBox = node.leaf ? toBBox(child) : child;
+
+                if (intersects(bbox, childBBox)) {
+                    if (node.leaf) result.push(child);
+                    else if (contains(bbox, childBBox)) this._all(child, result);
+                    else nodesToSearch.push(child);
+                }
+            }
+            node = nodesToSearch.pop();
+        }
+
+        return result;
+    }
+
+    collides(bbox) {
+        let node = this.data;
+
+        if (!intersects(bbox, node)) return false;
+
+        const nodesToSearch = [];
+        while (node) {
+            for (let i = 0; i < node.children.length; i++) {
+                const child = node.children[i];
+                const childBBox = node.leaf ? this.toBBox(child) : child;
+
+                if (intersects(bbox, childBBox)) {
+                    if (node.leaf || contains(bbox, childBBox)) return true;
+                    nodesToSearch.push(child);
+                }
+            }
+            node = nodesToSearch.pop();
+        }
+
+        return false;
+    }
+
+    load(data) {
+        if (!(data && data.length)) return this;
+
+        if (data.length < this._minEntries) {
+            for (let i = 0; i < data.length; i++) {
+                this.insert(data[i]);
+            }
+            return this;
+        }
+
+        // recursively build the tree with the given data from scratch using OMT algorithm
+        let node = this._build(data.slice(), 0, data.length - 1, 0);
+
+        if (!this.data.children.length) {
+            // save as is if tree is empty
+            this.data = node;
+
+        } else if (this.data.height === node.height) {
+            // split root if trees have the same height
+            this._splitRoot(this.data, node);
+
+        } else {
+            if (this.data.height < node.height) {
+                // swap trees if inserted one is bigger
+                const tmpNode = this.data;
+                this.data = node;
+                node = tmpNode;
+            }
+
+            // insert the small tree into the large tree at appropriate level
+            this._insert(node, this.data.height - node.height - 1, true);
+        }
+
+        return this;
+    }
+
+    insert(item) {
+        if (item) this._insert(item, this.data.height - 1);
+        return this;
+    }
+
+    clear() {
+        this.data = createNode([]);
+        return this;
+    }
+
+    remove(item, equalsFn) {
+        if (!item) return this;
+
+        let node = this.data;
+        const bbox = this.toBBox(item);
+        const path = [];
+        const indexes = [];
+        let i, parent, goingUp;
+
+        // depth-first iterative tree traversal
+        while (node || path.length) {
+
+            if (!node) { // go up
+                node = path.pop();
+                parent = path[path.length - 1];
+                i = indexes.pop();
+                goingUp = true;
+            }
+
+            if (node.leaf) { // check current node
+                const index = findItem(item, node.children, equalsFn);
+
+                if (index !== -1) {
+                    // item found, remove the item and condense tree upwards
+                    node.children.splice(index, 1);
+                    path.push(node);
+                    this._condense(path);
+                    return this;
+                }
+            }
+
+            if (!goingUp && !node.leaf && contains(node, bbox)) { // go down
+                path.push(node);
+                indexes.push(i);
+                i = 0;
+                parent = node;
+                node = node.children[0];
+
+            } else if (parent) { // go right
+                i++;
+                node = parent.children[i];
+                goingUp = false;
+
+            } else node = null; // nothing found
+        }
+
+        return this;
+    }
+
+    toBBox(item) { return item; }
+
+    compareMinX(a, b) { return a.minX - b.minX; }
+    compareMinY(a, b) { return a.minY - b.minY; }
+
+    toJSON() { return this.data; }
+
+    fromJSON(data) {
+        this.data = data;
+        return this;
+    }
+
+    _all(node, result) {
+        const nodesToSearch = [];
+        while (node) {
+            if (node.leaf) result.push(...node.children);
+            else nodesToSearch.push(...node.children);
+
+            node = nodesToSearch.pop();
+        }
+        return result;
+    }
+
+    _build(items, left, right, height) {
+
+        const N = right - left + 1;
+        let M = this._maxEntries;
+        let node;
+
+        if (N <= M) {
+            // reached leaf level; return leaf
+            node = createNode(items.slice(left, right + 1));
+            calcBBox(node, this.toBBox);
+            return node;
+        }
+
+        if (!height) {
+            // target height of the bulk-loaded tree
+            height = Math.ceil(Math.log(N) / Math.log(M));
+
+            // target number of root entries to maximize storage utilization
+            M = Math.ceil(N / Math.pow(M, height - 1));
+        }
+
+        node = createNode([]);
+        node.leaf = false;
+        node.height = height;
+
+        // split the items into M mostly square tiles
+
+        const N2 = Math.ceil(N / M);
+        const N1 = N2 * Math.ceil(Math.sqrt(M));
+
+        multiSelect(items, left, right, N1, this.compareMinX);
+
+        for (let i = left; i <= right; i += N1) {
+
+            const right2 = Math.min(i + N1 - 1, right);
+
+            multiSelect(items, i, right2, N2, this.compareMinY);
+
+            for (let j = i; j <= right2; j += N2) {
+
+                const right3 = Math.min(j + N2 - 1, right2);
+
+                // pack each entry recursively
+                node.children.push(this._build(items, j, right3, height - 1));
+            }
+        }
+
+        calcBBox(node, this.toBBox);
+
+        return node;
+    }
+
+    _chooseSubtree(bbox, node, level, path) {
+        while (true) {
+            path.push(node);
+
+            if (node.leaf || path.length - 1 === level) break;
+
+            let minArea = Infinity;
+            let minEnlargement = Infinity;
+            let targetNode;
+
+            for (let i = 0; i < node.children.length; i++) {
+                const child = node.children[i];
+                const area = bboxArea(child);
+                const enlargement = enlargedArea(bbox, child) - area;
+
+                // choose entry with the least area enlargement
+                if (enlargement < minEnlargement) {
+                    minEnlargement = enlargement;
+                    minArea = area < minArea ? area : minArea;
+                    targetNode = child;
+
+                } else if (enlargement === minEnlargement) {
+                    // otherwise choose one with the smallest area
+                    if (area < minArea) {
+                        minArea = area;
+                        targetNode = child;
+                    }
+                }
+            }
+
+            node = targetNode || node.children[0];
+        }
+
+        return node;
+    }
+
+    _insert(item, level, isNode) {
+        const bbox = isNode ? item : this.toBBox(item);
+        const insertPath = [];
+
+        // find the best node for accommodating the item, saving all nodes along the path too
+        const node = this._chooseSubtree(bbox, this.data, level, insertPath);
+
+        // put the item into the node
+        node.children.push(item);
+        extend(node, bbox);
+
+        // split on node overflow; propagate upwards if necessary
+        while (level >= 0) {
+            if (insertPath[level].children.length > this._maxEntries) {
+                this._split(insertPath, level);
+                level--;
+            } else break;
+        }
+
+        // adjust bboxes along the insertion path
+        this._adjustParentBBoxes(bbox, insertPath, level);
+    }
+
+    // split overflowed node into two
+    _split(insertPath, level) {
+        const node = insertPath[level];
+        const M = node.children.length;
+        const m = this._minEntries;
+
+        this._chooseSplitAxis(node, m, M);
+
+        const splitIndex = this._chooseSplitIndex(node, m, M);
+
+        const newNode = createNode(node.children.splice(splitIndex, node.children.length - splitIndex));
+        newNode.height = node.height;
+        newNode.leaf = node.leaf;
+
+        calcBBox(node, this.toBBox);
+        calcBBox(newNode, this.toBBox);
+
+        if (level) insertPath[level - 1].children.push(newNode);
+        else this._splitRoot(node, newNode);
+    }
+
+    _splitRoot(node, newNode) {
+        // split root node
+        this.data = createNode([node, newNode]);
+        this.data.height = node.height + 1;
+        this.data.leaf = false;
+        calcBBox(this.data, this.toBBox);
+    }
+
+    _chooseSplitIndex(node, m, M) {
+        let index;
+        let minOverlap = Infinity;
+        let minArea = Infinity;
+
+        for (let i = m; i <= M - m; i++) {
+            const bbox1 = distBBox(node, 0, i, this.toBBox);
+            const bbox2 = distBBox(node, i, M, this.toBBox);
+
+            const overlap = intersectionArea(bbox1, bbox2);
+            const area = bboxArea(bbox1) + bboxArea(bbox2);
+
+            // choose distribution with minimum overlap
+            if (overlap < minOverlap) {
+                minOverlap = overlap;
+                index = i;
+
+                minArea = area < minArea ? area : minArea;
+
+            } else if (overlap === minOverlap) {
+                // otherwise choose distribution with minimum area
+                if (area < minArea) {
+                    minArea = area;
+                    index = i;
+                }
+            }
+        }
+
+        return index || M - m;
+    }
+
+    // sorts node children by the best axis for split
+    _chooseSplitAxis(node, m, M) {
+        const compareMinX = node.leaf ? this.compareMinX : compareNodeMinX;
+        const compareMinY = node.leaf ? this.compareMinY : compareNodeMinY;
+        const xMargin = this._allDistMargin(node, m, M, compareMinX);
+        const yMargin = this._allDistMargin(node, m, M, compareMinY);
+
+        // if total distributions margin value is minimal for x, sort by minX,
+        // otherwise it's already sorted by minY
+        if (xMargin < yMargin) node.children.sort(compareMinX);
+    }
+
+    // total margin of all possible split distributions where each node is at least m full
+    _allDistMargin(node, m, M, compare) {
+        node.children.sort(compare);
+
+        const toBBox = this.toBBox;
+        const leftBBox = distBBox(node, 0, m, toBBox);
+        const rightBBox = distBBox(node, M - m, M, toBBox);
+        let margin = bboxMargin(leftBBox) + bboxMargin(rightBBox);
+
+        for (let i = m; i < M - m; i++) {
+            const child = node.children[i];
+            extend(leftBBox, node.leaf ? toBBox(child) : child);
+            margin += bboxMargin(leftBBox);
+        }
+
+        for (let i = M - m - 1; i >= m; i--) {
+            const child = node.children[i];
+            extend(rightBBox, node.leaf ? toBBox(child) : child);
+            margin += bboxMargin(rightBBox);
+        }
+
+        return margin;
+    }
+
+    _adjustParentBBoxes(bbox, path, level) {
+        // adjust bboxes along the given tree path
+        for (let i = level; i >= 0; i--) {
+            extend(path[i], bbox);
+        }
+    }
+
+    _condense(path) {
+        // go through the path, removing empty nodes and updating bboxes
+        for (let i = path.length - 1, siblings; i >= 0; i--) {
+            if (path[i].children.length === 0) {
+                if (i > 0) {
+                    siblings = path[i - 1].children;
+                    siblings.splice(siblings.indexOf(path[i]), 1);
+
+                } else this.clear();
+
+            } else calcBBox(path[i], this.toBBox);
+        }
+    }
+}
+
+function findItem(item, items, equalsFn) {
+    if (!equalsFn) return items.indexOf(item);
+
+    for (let i = 0; i < items.length; i++) {
+        if (equalsFn(item, items[i])) return i;
+    }
+    return -1;
+}
+
+// calculate node's bbox from bboxes of its children
+function calcBBox(node, toBBox) {
+    distBBox(node, 0, node.children.length, toBBox, node);
+}
+
+// min bounding rectangle of node children from k to p-1
+function distBBox(node, k, p, toBBox, destNode) {
+    if (!destNode) destNode = createNode(null);
+    destNode.minX = Infinity;
+    destNode.minY = Infinity;
+    destNode.maxX = -Infinity;
+    destNode.maxY = -Infinity;
+
+    for (let i = k; i < p; i++) {
+        const child = node.children[i];
+        extend(destNode, node.leaf ? toBBox(child) : child);
+    }
+
+    return destNode;
+}
+
+function extend(a, b) {
+    a.minX = Math.min(a.minX, b.minX);
+    a.minY = Math.min(a.minY, b.minY);
+    a.maxX = Math.max(a.maxX, b.maxX);
+    a.maxY = Math.max(a.maxY, b.maxY);
+    return a;
+}
+
+function compareNodeMinX(a, b) { return a.minX - b.minX; }
+function compareNodeMinY(a, b) { return a.minY - b.minY; }
+
+function bboxArea(a)   { return (a.maxX - a.minX) * (a.maxY - a.minY); }
+function bboxMargin(a) { return (a.maxX - a.minX) + (a.maxY - a.minY); }
+
+function enlargedArea(a, b) {
+    return (Math.max(b.maxX, a.maxX) - Math.min(b.minX, a.minX)) *
+           (Math.max(b.maxY, a.maxY) - Math.min(b.minY, a.minY));
+}
+
+function intersectionArea(a, b) {
+    const minX = Math.max(a.minX, b.minX);
+    const minY = Math.max(a.minY, b.minY);
+    const maxX = Math.min(a.maxX, b.maxX);
+    const maxY = Math.min(a.maxY, b.maxY);
+
+    return Math.max(0, maxX - minX) *
+           Math.max(0, maxY - minY);
+}
+
+function contains(a, b) {
+    return a.minX <= b.minX &&
+           a.minY <= b.minY &&
+           b.maxX <= a.maxX &&
+           b.maxY <= a.maxY;
+}
+
+function intersects(a, b) {
+    return b.minX <= a.maxX &&
+           b.minY <= a.maxY &&
+           b.maxX >= a.minX &&
+           b.maxY >= a.minY;
+}
+
+function createNode(children) {
+    return {
+        children,
+        height: 1,
+        leaf: true,
+        minX: Infinity,
+        minY: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity
+    };
+}
+
+// sort an array so that items come in groups of n unsorted items, with groups sorted between each other;
+// combines selection algorithm with binary divide & conquer approach
+
+function multiSelect(arr, left, right, n, compare) {
+    const stack = [left, right];
+
+    while (stack.length) {
+        right = stack.pop();
+        left = stack.pop();
+
+        if (right - left <= n) continue;
+
+        const mid = left + Math.ceil((right - left) / n / 2) * n;
+        quickselect(arr, mid, left, right, compare);
+
+        stack.push(left, mid, mid, right);
+    }
+}
+
+return RBush;
+
+}));
+
+var RBush = globalThis.RBush;
+/**
+ * Core type definitions for the regular-polygon library.
+ *
+ * A regular polygon is encoded by a PolySpec: a directed edge (a -> b)
+ * traversed in clockwise order, plus the number of sides n (>= 2).
+ * All remaining vertices are derived from that encoding by the active
+ * Geometry implementation.
+ */
+/** Error thrown when a PolySpec cannot describe a regular polygon. */
+class InvalidPolygonError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "InvalidPolygonError";
+    }
+}
+//# sourceMappingURL=types.js.map
+/**
+ * The static palette referenced by a polygon's `colour` index.
+ * Exactly 10 entries; indices wrap modulo TD_COLOUR_COUNT.
+ */
+const TD_COLOURS = [
+    { r: 255, g: 0, b: 0 }, // 0 red
+    { r: 255, g: 170, b: 0 }, // 1 orange
+    { r: 255, g: 255, b: 0 }, // 2 yellow
+    { r: 67, g: 204, b: 0 }, // 3 green
+    { r: 141, g: 153, b: 38 }, // 4 olive
+    { r: 0, g: 0, b: 255 }, // 5 blue
+    { r: 153, g: 0, b: 153 }, // 6 purple
+    { r: 255, g: 165, b: 250 }, // 7 pink
+    { r: 220, g: 220, b: 220 }, // 8 light grey
+    { r: 40, g: 40, b: 40 }, // 9 dark grey
+];
+/** Number of colours in TD_COLOURS. */
+const TD_COLOUR_COUNT = TD_COLOURS.length;
+/**
+ * tileDrive colour instructions: each character sets the colour index
+ * into TD_COLOURS (aligned with the palette order above).
+ */
+const COLOUR_BY_INSTRUCTION = {
+    r: 0, // red
+    o: 1, // orange
+    y: 2, // yellow
+    g: 3, // green
+    l: 4, // olive
+    b: 5, // blue
+    p: 6, // purple
+    i: 7, // pink
+    a: 8, // light grey
+    k: 9, // dark grey
+};
+/**
+ * tileDrive colour-step instructions. The `"` character steps the current
+ * colour index through the permutation (01234567)(89) — the six rainbow
+ * hues plus grey cycle forward, while the two greys swap — and `'` steps
+ * it through the inverse permutation (07654321)(89). Indexed by the
+ * current colour; the value is the next colour.
+ */
+const COLOUR_STEP_UP = [1, 2, 3, 4, 5, 6, 7, 0, 9, 8];
+const COLOUR_STEP_DOWN = [7, 0, 1, 2, 3, 4, 5, 6, 9, 8];
+/** Wrap an arbitrary integer into [0, m). */
+function wrapIndex(x, m) {
+    if (!Number.isInteger(x)) {
+        throw new RangeError(`index must be an integer, got ${x}`);
+    }
+    return ((x % m) + m) % m;
+}
+//# sourceMappingURL=colours.js.map
+const PI = Math.PI;
+/**
+ * Full Euclidean-plane implementation of the Geometry interface.
+ *
+ * Conventions:
+ *  - Standard math orientation (y up). Counter-clockwise = positive angles.
+ *  - Polygon vertices are generated in CLOCKWISE order starting at `a`.
+ *  - n >= 3 generates a true regular polygon; n === 2 is the degenerate
+ *    "empty polygon": a line with vertices exactly [a, b] (zero area,
+ *    so it never overlaps anything).
+ *  - The interior of the polygon lies to the RIGHT of the directed edge a -> b.
+ *  - Circumcenter = midpoint(a,b) + right-normal(a->b) * apothem,
+ *    where apothem = (s/2) * cot(pi/n) and s = |b - a|.
+ *  - Remaining vertices = rotate `a` about the circumcenter in steps of
+ *    -2*pi/n (clockwise).
+ */
+class EuclideanGeometry {
+    name = "euclidean";
+    eps;
+    /** Below this edge length a spec is considered degenerate. */
+    static MIN_EDGE = 1e-12;
+    constructor(options = {}) {
+        this.eps = options.eps ?? 1e-9;
+    }
+    /** Validate a raw spec (used by PolygonSet before expansion). */
+    validate(spec) {
+        if (!Number.isInteger(spec.n) || spec.n < 2) {
+            throw new InvalidPolygonError(`n must be an integer >= 2, got ${spec.n}`);
+        }
+        for (const p of [spec.a, spec.b]) {
+            if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+                throw new InvalidPolygonError(`vertices must have finite coordinates, got (${p.x}, ${p.y})`);
+            }
+        }
+        const s = this.edgeLength(spec.a, spec.b);
+        if (s <= EuclideanGeometry.MIN_EDGE) {
+            throw new InvalidPolygonError("edge a->b is degenerate: a and b must be distinct");
+        }
+    }
+    /** Length of the directed edge a -> b. */
+    edgeLength(a, b) {
+        return Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    /** Circumcenter of the regular polygon described by (a, b, n). */
+    circumcenter(a, b, n) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const s = Math.hypot(dx, dy);
+        // apothem = (s/2) * cot(pi/n)
+        const apothem = s / 2 / Math.tan(PI / n);
+        // right normal of (dx, dy) is (dy, -dx), normalized by /s
+        return {
+            x: (a.x + b.x) / 2 + (dy / s) * apothem,
+            y: (a.y + b.y) / 2 - (dx / s) * apothem,
+        };
+    }
+    /** Circumradius of the regular polygon described by (a, b, n). */
+    circumradius(a, b, n) {
+        const s = Math.hypot(b.x - a.x, b.y - a.y);
+        return s / 2 / Math.sin(PI / n);
+    }
+    /** Inradius (apothem) of the regular polygon described by (a, b, n). */
+    inradius(a, b, n) {
+        const s = Math.hypot(b.x - a.x, b.y - a.y);
+        return s / 2 / Math.tan(PI / n);
+    }
+    /**
+     * Expand (a, b, n) into the full vertex list, clockwise, starting at a.
+     * out[0] === a and out[1] === b exactly; the rest are derived.
+     */
+    vertices(a, b, n) {
+        this.validate({ a, b, n });
+        const c = this.circumcenter(a, b, n);
+        const R = this.circumradius(a, b, n);
+        const a0 = Math.atan2(a.y - c.y, a.x - c.x);
+        const step = (-2 * PI) / n;
+        const out = [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
+        for (let k = 2; k < n; k++) {
+            const t = a0 + step * k;
+            out.push({ x: c.x + R * Math.cos(t), y: c.y + R * Math.sin(t) });
+        }
+        return out;
+    }
+    /** Axis-aligned bounding box of a vertex set. */
+    bbox(verts) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const v of verts) {
+            if (v.x < minX)
+                minX = v.x;
+            if (v.x > maxX)
+                maxX = v.x;
+            if (v.y < minY)
+                minY = v.y;
+            if (v.y > maxY)
+                maxY = v.y;
+        }
+        return { minX, minY, maxX, maxY };
+    }
+    /**
+     * Positive-area overlap test between two convex polygons via the
+     * Separating Axis Theorem. Touching (or near-touching within eps)
+     * along any separating axis returns false.
+     */
+    overlap(vertsA, vertsB) {
+        return this.sat(vertsA, vertsB) && this.sat(vertsB, vertsA);
+    }
+    /** True iff p is strictly inside the polygon (boundary excluded). */
+    containsPoint(p, verts) {
+        const m = verts.length;
+        for (let i = 0; i < m; i++) {
+            const v = verts[i];
+            const w = verts[(i + 1) % m];
+            const ex = w.x - v.x;
+            const ey = w.y - v.y;
+            const px = p.x - v.x;
+            const py = p.y - v.y;
+            // clockwise polygon: interior is right of each edge => cross < -eps
+            const cross = ex * py - ey * px;
+            if (cross > -this.eps)
+                return false;
+        }
+        return true;
+    }
+    /** Area of the regular polygon described by (a, b, n). */
+    area(a, b, n) {
+        const s = Math.hypot(b.x - a.x, b.y - a.y);
+        return (n * s * s) / (4 * Math.tan(PI / n));
+    }
+    /** Perimeter of the regular polygon described by (a, b, n). */
+    perimeter(a, b, n) {
+        return n * Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    /**
+     * One-sided SAT check: for every edge normal of A, the projection
+     * intervals of A and B must overlap by more than eps.
+     */
+    sat(A, B) {
+        const eps = this.eps;
+        const m = A.length;
+        for (let i = 0; i < m; i++) {
+            const p = A[i];
+            const q = A[(i + 1) % m];
+            let ax = q.y - p.y;
+            let ay = -(q.x - p.x);
+            const len = Math.hypot(ax, ay);
+            if (len === 0)
+                continue; // degenerate edge (should not happen post-validate)
+            ax /= len;
+            ay /= len;
+            let minA = Infinity;
+            let maxA = -Infinity;
+            for (const v of A) {
+                const t = v.x * ax + v.y * ay;
+                if (t < minA)
+                    minA = t;
+                if (t > maxA)
+                    maxA = t;
+            }
+            let minB = Infinity;
+            let maxB = -Infinity;
+            for (const v of B) {
+                const t = v.x * ax + v.y * ay;
+                if (t < minB)
+                    minB = t;
+                if (t > maxB)
+                    maxB = t;
+            }
+            if (Math.min(maxA, maxB) - Math.max(minA, minB) <= eps)
+                return false;
+        }
+        return true;
+    }
+}
+//# sourceMappingURL=euclidean.js.map
+/** id of a polygon that is not attached to any PolygonSet. */
+const UNATTACHED_ID = -1;
+/**
+ * A concrete polygon: the compact spec plus its expanded vertices and
+ * bounding box, computed once at construction by the active geometry,
+ * and two mutable index attributes:
+ *
+ *  - direction: which edge is "active". 0 is the encoding edge
+ *    (vertices[0] -> vertices[1]); each +1 steps to the next clockwise
+ *    edge. Equivalent modulo the number of sides (n == sides === 0).
+ *    Defaults to spec.n / 2 when n is even, Math.floor(spec.n / 2) + 1
+ *    when n is odd (the edge opposite the encoding edge).
+ *  - colour: index into TD_COLOURS, wrapping modulo TD_COLOUR_COUNT.
+ *  - leaveTrail: whether tileDrive instructions persist the polygon
+ *    into the PolygonSet (default true; see tileDrive.ts).
+ */
+class RegularPolygon {
+    id;
+    spec;
+    geometry;
+    vertices;
+    bbox;
+    _direction;
+    _colour;
+    /**
+     * tileDrive flag: when true, digit and colour instructions persist
+     * the polygon into the PolygonSet; when false they only affect the
+     * current polygon. Mutable, inherited by grown children.
+     */
+    leaveTrail;
+    constructor(id, spec, geometry, attrs = {}) {
+        this.id = id;
+        this.spec = spec;
+        this.geometry = geometry;
+        this.vertices = geometry.vertices(spec.a, spec.b, spec.n);
+        this.bbox = geometry.bbox(this.vertices);
+        const defaultDirection = spec.n % 2 === 0 ? spec.n / 2 : Math.floor(spec.n / 2) + 1;
+        this._direction = wrapIndex(attrs.direction ?? defaultDirection, spec.n);
+        this._colour = wrapIndex(attrs.colour ?? 0, TD_COLOUR_COUNT);
+        this.leaveTrail = attrs.leaveTrail ?? true;
+    }
+    get n() {
+        return this.spec.n;
+    }
+    /** Active edge index in [0, n). */
+    get direction() {
+        return this._direction;
+    }
+    set direction(d) {
+        this._direction = wrapIndex(d, this.n);
+    }
+    /** Colour index into TD_COLOURS, in [0, TD_COLOUR_COUNT). */
+    get colour() {
+        return this._colour;
+    }
+    set colour(c) {
+        this._colour = wrapIndex(c, TD_COLOUR_COUNT);
+    }
+    /** The active directed edge (from, to) given by `direction`. */
+    edge() {
+        const m = this.n;
+        return [
+            this.vertices[this._direction],
+            this.vertices[(this._direction + 1) % m],
+        ];
+    }
+    /** Step the active edge one position clockwise (wraps). */
+    right() {
+        this._direction = (this._direction + 1) % this.n;
+    }
+    /** Step the active edge one position counter-clockwise (wraps). */
+    left() {
+        this._direction = (this._direction - 1 + this.n) % this.n;
+    }
+    /** Set the colour index (wraps modulo TD_COLOUR_COUNT). */
+    changeColour(c) {
+        this._colour = wrapIndex(c, TD_COLOUR_COUNT);
+    }
+    /** Colour index + 1, wrapping past the end of TD_COLOURS. */
+    upColour() {
+        this._colour = (this._colour + 1) % TD_COLOUR_COUNT;
+    }
+    /** Colour index - 1, wrapping before the start of TD_COLOURS. */
+    downColour() {
+        this._colour = (this._colour + TD_COLOUR_COUNT - 1) % TD_COLOUR_COUNT;
+    }
+    /** Positive-area overlap against another polygon. */
+    overlaps(other) {
+        return this.geometry.overlap(this.vertices, other.vertices);
+    }
+    /**
+     * Build a new polygon on rp's ACTIVE EDGE, traversed in reverse, with
+     * ns sides. Reversing the clockwise edge makes the new polygon grow
+     * outward from rp across that edge. The new polygon carries the same
+     * colour, starts at direction 0, and is unattached (id === -1); pass
+     * it to PolygonSet.addPolygon() to store it.
+     */
+    static create(rp, ns) {
+        const [from, to] = rp.edge();
+        const spec = { a: to, b: from, n: ns };
+        return new RegularPolygon(UNATTACHED_ID, spec, rp.geometry, { direction: 0, colour: rp.colour });
+    }
+    toString() {
+        return `RegularPolygon#${this.id} (n=${this.spec.n}, dir=${this._direction}, colour=${this._colour}, trail=${this.leaveTrail})`;
+    }
+}
+//# sourceMappingURL=polygon.js.map
+/**
+ * Default spatial index: an R-tree backed by rbush.
+ * Items carry their bbox fields inline so rbush can index them directly.
+ */
+class RTreeIndex {
+    tree;
+    constructor(maxEntries = 9) {
+        this.tree = new RBush(maxEntries);
+    }
+    insert(item) {
+        this.tree.insert(item);
+    }
+    remove(item) {
+        this.tree.remove(item);
+    }
+    search(box) {
+        return this.tree.search(box);
+    }
+    load(items) {
+        this.tree.load(items);
+    }
+    clear() {
+        this.tree.clear();
+    }
+    get all() {
+        return this.tree.all();
+    }
+}
+/**
+ * A mutable collection of regular polygons with fast overlap queries.
+ *
+ * Empty polygons (n === 2, a line) are never stored: `add`/`addPolygon`/
+ * `addMany`/`restore`/`loadRecords` skip them, and the overlap queries
+ * (`overlapsAny`/`findOverlapping`/`findOverlappingIds`/`allOverlappingPairs`)
+ * ignore them on both the query side and the candidate side, since a
+ * zero-area line has no positive-area intersection with anything.
+ *
+ * Usage:
+ *   const set = new PolygonSet(new EuclideanGeometry());
+ *   set.add({ a: {x:0,y:0}, b: {x:1,y:0}, n: 4 });
+ *   set.overlapsAny({ a: {x:0.5,y:0}, b: {x:1.5,y:0}, n: 3 }); // true
+ *   set.findOverlapping(spec);                                  // [poly, ...]
+ */
+class PolygonSet {
+    geometry;
+    index;
+    items = new Map();
+    nextId = 1;
+    constructor(geometry, options = {}) {
+        this.geometry = geometry;
+        this.index =
+            options.index ?? new RTreeIndex(options.maxEntries ?? 9);
+    }
+    /** Number of stored polygons. */
+    get size() {
+        return this.items.size;
+    }
+    /** The active geometry implementation. */
+    get geom() {
+        return this.geometry;
+    }
+    /**
+     * Add a polygon from its compact encoding (directed edge a -> b,
+     * clockwise, plus side count n) and optional initial direction/colour
+     * attributes. Returns the created polygon. Empty polygons (n === 2) are
+     * not stored: an unattached copy is returned instead.
+     * Throws InvalidPolygonError for degenerate specs.
+     */
+    add(spec, attrs = {}) {
+        if (spec.n === 2) {
+            return new RegularPolygon(UNATTACHED_ID, spec, this.geometry, attrs);
+        }
+        const polygon = new RegularPolygon(this.nextId++, spec, this.geometry, attrs);
+        this.register(polygon);
+        return polygon;
+    }
+    /**
+     * Attach an externally created polygon (e.g. from RegularPolygon.create,
+     * whose id is UNATTACHED_ID): it is copied with a fresh id, keeping its
+     * spec, direction, and colour, then indexed. Returns the stored copy.
+     * Empty polygons (n === 2) are not stored: the input is returned as-is.
+     */
+    addPolygon(poly) {
+        if (poly.spec.n === 2)
+            return poly;
+        const attached = new RegularPolygon(this.nextId++, poly.spec, this.geometry, {
+            direction: poly.direction,
+            colour: poly.colour,
+            leaveTrail: poly.leaveTrail,
+        });
+        this.register(attached);
+        return attached;
+    }
+    register(polygon) {
+        const item = {
+            minX: polygon.bbox.minX,
+            minY: polygon.bbox.minY,
+            maxX: polygon.bbox.maxX,
+            maxY: polygon.bbox.maxY,
+            polygon,
+        };
+        this.items.set(polygon.id, item);
+        this.index.insert(item);
+    }
+    addMany(specs) {
+        return specs.map((s) => this.add(s));
+    }
+    /**
+     * Re-register an existing polygon instance under its original id (used
+     * to undo removals). Throws if the id is already occupied. Empty
+     * polygons are never stored, so they are returned unchanged.
+     */
+    restore(poly) {
+        if (poly.spec.n === 2)
+            return poly;
+        if (this.items.has(poly.id)) {
+            throw new Error(`id ${poly.id} is already in the set`);
+        }
+        if (poly.id >= this.nextId)
+            this.nextId = poly.id + 1;
+        this.register(poly);
+        return poly;
+    }
+    /** Remove a polygon by id. Returns false if not present. */
+    remove(id) {
+        const item = this.items.get(id);
+        if (!item)
+            return false;
+        this.items.delete(id);
+        this.index.remove(item);
+        return true;
+    }
+    has(id) {
+        return this.items.has(id);
+    }
+    get(id) {
+        return this.items.get(id)?.polygon;
+    }
+    /** All stored polygons, in insertion order. */
+    list() {
+        return [...this.items.values()].map((i) => i.polygon);
+    }
+    *[Symbol.iterator]() {
+        for (const item of this.items.values())
+            yield item.polygon;
+    }
+    /**
+     * True iff a polygon with this encoding overlaps any stored polygon
+     * (positive-area intersection; mere touching does not count). Empty
+     * polygons (n === 2) never overlap anything, so an empty query is false.
+     */
+    overlapsAny(spec) {
+        if (spec.n === 2)
+            return false;
+        const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
+        const box = this.geometry.bbox(verts);
+        for (const item of this.index.search(box)) {
+            if (item.polygon.spec.n === 2)
+                continue;
+            if (this.geometry.overlap(verts, item.polygon.vertices))
+                return true;
+        }
+        return false;
+    }
+    /**
+     * All stored polygons overlapping the given encoding. An empty query
+     * (n === 2) returns none.
+     */
+    findOverlapping(spec) {
+        if (spec.n === 2)
+            return [];
+        const verts = this.geometry.vertices(spec.a, spec.b, spec.n);
+        const box = this.geometry.bbox(verts);
+        const out = [];
+        for (const item of this.index.search(box)) {
+            if (item.polygon.spec.n === 2)
+                continue;
+            if (this.geometry.overlap(verts, item.polygon.vertices))
+                out.push(item.polygon);
+        }
+        return out;
+    }
+    /** All ids of stored polygons overlapping the given encoding. */
+    findOverlappingIds(spec) {
+        return this.findOverlapping(spec).map((p) => p.id);
+    }
+    /**
+     * Every overlapping pair among the stored polygons, as [lowerId, higherId].
+     * Uses the index for candidate generation, so it stays near-linear for
+     * sparse sets.
+     */
+    allOverlappingPairs() {
+        const pairs = [];
+        for (const item of this.items.values()) {
+            if (item.polygon.spec.n === 2)
+                continue;
+            for (const cand of this.index.search(item)) {
+                if (cand.polygon.id <= item.polygon.id)
+                    continue;
+                if (cand.polygon.spec.n === 2)
+                    continue;
+                if (this.geometry.overlap(item.polygon.vertices, cand.polygon.vertices)) {
+                    pairs.push([item.polygon, cand.polygon]);
+                }
+            }
+        }
+        return pairs;
+    }
+    /** Remove everything. Ids restart from 1. */
+    clear() {
+        this.items.clear();
+        this.index.clear();
+        this.nextId = 1;
+    }
+    /** Export all specs (for serialization / re-import). */
+    toSpecs() {
+        return this.list().map((p) => p.spec);
+    }
+    /**
+     * Export all polygons as records: spec plus current direction and
+     * colour. Round-trips with loadRecords().
+     */
+    toRecords() {
+        return this.list().map((p) => ({
+            spec: p.spec,
+            direction: p.direction,
+            colour: p.colour,
+        }));
+    }
+    /**
+     * Replace the set's contents with the given records. Ids are
+     * regenerated (1..n in record order); specs are re-validated, so an
+     * invalid record throws and leaves the set untouched (validation runs
+     * per record before clearing).
+     */
+    loadRecords(records) {
+        // Validate first: construction expands vertices, which throws on
+        // degenerate specs, before anything is cleared.
+        const staged = records.map((r) => {
+            const verts = this.geometry.vertices(r.spec.a, r.spec.b, r.spec.n);
+            return { record: r, verts };
+        });
+        this.clear();
+        for (const { record } of staged) {
+            this.add(record.spec, {
+                direction: record.direction,
+                colour: record.colour,
+            });
+        }
+    }
+}
+//# sourceMappingURL=polygonSet.js.map
+/** Error for malformed tileDrive scripts. */
+class TileDriveError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "TileDriveError";
+    }
+}
+/**
+ * The bank: 26 program strings, one per letter A-Z (index 0 = "A").
+ * "xL" stores the history of the current script into bank L (and erases
+ * the set); "vL" executes bank L's contents inline.
+ */
+const bank = new Array(26).fill("");
+/** Clear all 26 bank slots. */
+function resetBank() {
+    bank.fill("");
+}
+/**
+ * Core instruction table: each digit character maps to the side count
+ * of the polygon it creates. "2" creates the empty polygon (a line).
+ */
+const SIDES_BY_INSTRUCTION = {
+    "2": 2, // line / empty polygon
+    "3": 3, // triangle
+    "4": 4, // square
+    "5": 5, // pentagon
+    "6": 6, // hexagon
+    "7": 7, // heptagon
+    "8": 8, // octagon
+    "9": 9, // nonagon
+    "0": 10, // decagon
+    "1": 11, // hendecagon
+};
+/**
+ * The default "current": the empty polygon (n = 2) spanning the line
+ * (0.5, 0) -> (-0.5, 0). Unattached (id === UNATTACHED_ID).
+ */
+function defaultCurrent(geometry = new EuclideanGeometry()) {
+    return new RegularPolygon(UNATTACHED_ID, { a: { x: 0.5, y: 0 }, b: { x: -0.5, y: 0 }, n: 2 }, geometry);
+}
+/**
+ * Persist `poly` into `set`: delete every stored polygon it overlaps
+ * (deletions recorded first), then store a copy. Returns the stored
+ * copy, which becomes the new current. Empty polygons (n === 2) are
+ * never stored: they are returned unchanged with no updates recorded.
+ */
+function persist(poly, set, updates) {
+    if (poly.spec.n === 2)
+        return poly;
+    for (const victim of set.findOverlapping(poly.spec)) {
+        updates.push({ kind: "remove", polygon: victim });
+        set.remove(victim.id);
+    }
+    const stored = set.addPolygon(poly);
+    updates.push({ kind: "add", polygon: stored });
+    return stored;
+}
+/**
+ * Run a tileDrive script, mutating `set`, starting from `current`.
+ *
+ * Language (single characters):
+ *  - "3".."9", "0", "1": create the regular polygon with 3..9, 10, 11
+ *    sides on the current polygon's ACTIVE EDGE, traversed in reverse
+ *    (so the new polygon grows outward across that edge), carrying the
+ *    current colour and leaveTrail. Its active edge defaults to the one
+ *    opposite the shared edge, so consecutive digits march outward. The
+ *    new polygon becomes "current"; if leaveTrail is set it is also
+ *    added to the set — after deleting any stored polygons it overlaps
+ *    (deletions precede the addition in the update list). With
+ *    leaveTrail cleared it only affects the current polygon.
+ *  - "2": same, but creates the empty polygon (a line). Empty polygons
+ *    are never added to the set (and never collide), so "2" only moves
+ *    the current polygon.
+ *  - "<" / ">": rotate the current polygon's direction left
+ *    (counter-clockwise) / right (clockwise) by one edge.
+ *    "," and "." are accepted as aliases (unshifted keys).
+ *    Adjacent opposite pairs "<>" and "><" cancel: they leave no
+ *    trace in history, banks, or the update list.
+ *  - "r","o","y","g","l","b","p","i","a","k": set the current colour
+ *    index (red, orange, yellow, green, olive, blue, purple, pink,
+ *    light-grey, dark-grey). If leaveTrail is set, the current polygon
+ *    is also persisted: its old overlapping copy is deleted and the
+ *    re-coloured version added (so a recolour of a stored polygon
+ *    appears in the updates as remove-then-add).
+ *  - '"': step the current colour forward through the permutation
+ *    (01234567)(89); "'": step it back through (07654321)(89). Like the
+ *    colour letters, each persists the current polygon when leaveTrail is
+ *    set. (The forward cycle runs red->orange->...->pink->red and swaps
+ *    the two greys; the back step is its inverse.)
+ *  - "t": toggle the current polygon's leaveTrail (inherited by
+ *    polygons grown from it). Default true.
+ *  - "{": save the current polygon (position, direction, colour,
+ *    trail) on a stack; "}": restore it. Growth inside the braces
+ *    branches from the saved polygon and resumes from it afterwards;
+ *    polygons created inside stay in the set.
+ *  - "vA".."vZ": execute the stored program in that bank slot inline.
+ *  - "xA".."xZ": erase the PolygonSet (every polygon recorded as a
+ *    removal), store the history of the instructions that produced
+ *    its current contents into that bank slot, and reset the current
+ *    polygon to a fresh copy of the initial one (for defaultCurrent(),
+ *    the empty polygon centered on (0,0)).
+ *  - "[...]": an anonymous bank — the enclosed program is spliced in
+ *    and executed once at that position.
+ *  - "+NR": append bank R to the execution program N times, where N is
+ *    a base-36 digit (0-9, then a=10 .. z=35). "+7A" runs bank A seven
+ *    times; "+cB" runs bank B twelve. The target may instead be an
+ *    anonymous block: "+5[4o5b]" splices "4o5b" five times.
+ *  - "mRS": mix — interleave the chunks of bank R (primary) with the
+ *    chunks of bank S (secondary), splicing the result in at the current
+ *    position. A chunk is one polygon instruction together with the
+ *    colour/turn/trail/brace instructions that follow it up to the next
+ *    polygon; a new chunk begins whenever a new polygon is introduced.
+ *    The secondary bank is cyclically replenished from its original
+ *    contents whenever it runs out; when the primary bank runs out,
+ *    exactly one more secondary chunk is appended and the mix ends.
+ *    Either operand may instead be an anonymous block: "m[...][...]".
+ *    E.g. bank A="5p5p5p5p", bank B="4o", "mAB" -> "5p4o5p4o5p4o5p4o".
+ *  - "fRS": format — re-chunk bank R (primary) using the colon pattern of
+ *    bank S (the format). The primary's own ":" markers are stripped and
+ *    each of its chunks supplies one polygon slot; bank S is split into
+ *    format units (honouring its colons) which cycle to decide how many
+ *    primary slots each group holds and where ":" is inserted. The primary
+ *    dictates the output length and the format repeats when it runs out.
+ *    Operands may be [blocks]: "f[+a[5]][3:3]" -> "5:55:55:55:55:5".
+ *  - "|R": mirror — execute the mirror of bank R (clockwise <-> counter-
+ *    clockwise). Every "<"/">" is swapped and an odd-sided digit gains a
+ *    compensating "<" (correcting the right-leaning default direction);
+ *    the result runs inline like "vR". Operand may be a [block].
+ *    E.g. bank A="46>46<", "|A" -> "46<46>"; A="454>5<" -> "45<4<5".
+ *  - "/R": backup — execute the reverse of bank R (walk the path back to
+ *    its start). The polygon chunks are emitted in reverse order with
+ *    every "<"/">" swapped and a compensating "<" after each odd-sided
+ *    digit. Operand may be a [block]. E.g. "/[44>44>4<46<4]" ->
+ *    "46>44>4<44<4"; "/A 2> vA 2>" returns the current to the origin line.
+ *  - "sL[TEXT]": store — write TEXT verbatim into bank slot L, replacing
+ *    its contents. Unlike "x" it runs nothing and leaves the current
+ *    polygon, the set and the history untouched. The text is the raw
+ *    contents of the following [...] block (which must have balanced []
+ *    and {}); e.g. "sA[+5[5<5>i]]" sets bank A to "+5[5<5>i]".
+ *  - "?TESTB1B2": conditional — evaluate TEST against the current state,
+ *    then splice in bank B1 (true) or B2 (false); each bank is a letter
+ *    A-Z or an anonymous [block]. TEST is: a digit (not 2) -> true when a
+ *    polygon of that many sides grown on the active edge would NOT
+ *    collide with the set; "t" -> true when the current polygon is
+ *    leaving a trail; a colour -> true when some OTHER polygon of that
+ *    colour overlaps the current polygon (the empty polygon is never
+ *    true). The test runs nothing; e.g. "?3[3p][y<3r]".
+ *  - ":": chunk glue. It has no drawing effect (inert like whitespace) but
+ *    is kept in the history, so when a bank is mixed with "m" the ":"
+ *    merges the chunk before it with the chunk after it into a single
+ *    chunk (e.g. "4o<:5<<i:4r" is one chunk), altering the interleave.
+
+ *
+ * Splicing happens at the current position, so the captured history
+ * (what "x" stores) reflects the instructions as they actually ran.
+ *
+ * Whitespace (space, tab, newline) between instructions is ignored.
+ *
+ * Every performed effect is recorded as a reversible Update and also
+ * returned. Rotations of unattached polygons (e.g. the default current
+ * before any digit) are not recorded: they have no effect on the set.
+ */
+/** Upper bound on total spliced instructions, guarding runaway recursion. */
+const MAX_EXPANSION = 1_000_000;
+/**
+ * Split a bank's instruction text into chunks. A chunk begins whenever a
+ * new polygon is introduced (a digit instruction); colour changes, turns,
+ * trail toggles and braces that follow belong to the current chunk. A
+ * leading run of non-digit instructions is attached to the first chunk.
+ * A ":" glues the chunk before it to the chunk after it, so the digit
+ * that follows a ":" continues the current chunk instead of starting a
+ * new one (several chunks may be joined with repeated ":"). An empty bank
+ * yields no chunks.
+ */
+function splitChunks(s) {
+    const out = [];
+    let cur = null;
+    let glue = false;
+    for (const ch of s) {
+        if (ch === ":") {
+            if (cur === null)
+                cur = "";
+            cur += ch;
+            glue = true;
+            continue;
+        }
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined) {
+            if (cur !== null && !glue) {
+                out.push(cur);
+                cur = null;
+            }
+            cur = (cur === null ? "" : cur) + ch;
+            glue = false;
+        }
+        else {
+            if (cur === null)
+                cur = "";
+            cur += ch;
+        }
+    }
+    if (cur !== null)
+        out.push(cur);
+    return out;
+}
+/**
+ * Interleave the primary bank's chunks with the secondary bank's chunks,
+ * starting with the primary. The secondary bank is cyclically replenished
+ * from its original contents whenever it runs out. When the primary bank
+ * runs out of chunks, exactly one more chunk from the secondary source is
+ * appended and the mix ends.
+ */
+function mixChunks(primary, secondary) {
+    if (primary.length === 0)
+        return "";
+    if (secondary.length === 0)
+        return primary.join("");
+    let out = "";
+    let ia = 0;
+    let ib = 0;
+    while (ia < primary.length) {
+        out += primary[ia];
+        ia++;
+        // After the last primary chunk this is the single "one more"
+        // secondary chunk; otherwise it is the interleaved pairing chunk.
+        out += secondary[ib % secondary.length];
+        ib++;
+        if (ia >= primary.length)
+            break;
+    }
+    return out;
+}
+/**
+ * Describe a format chunk as a count of polygon slots plus, for each gap
+ * between consecutive polygons, whether a ":" glued them. Only the digit
+ * and colon characters matter; everything else is ignored.
+ */
+function unitPattern(unit) {
+    const gaps = [];
+    let seen = false;
+    let colon = false;
+    for (const c of unit) {
+        if (c === ":") {
+            if (seen)
+                colon = true;
+        }
+        else if (SIDES_BY_INSTRUCTION[c] !== undefined) {
+            if (seen)
+                gaps.push(colon);
+            seen = true;
+            colon = false;
+        }
+    }
+    return { count: gaps.length + (seen ? 1 : 0), gaps };
+}
+/**
+ * Re-chunk the primary bank's chunks using the colon pattern of the
+ * secondary (format) bank. The primary's own ":" markers are stripped and
+ * each of its chunks supplies one polygon slot; the secondary is split
+ * into format units (honouring its colons) which are cycled to decide how
+ * many primary slots each group holds and where colons are inserted. The
+ * primary dictates the output length; the format repeats when it runs out.
+ */
+function formatChunks(primaryText, secondaryText) {
+    const prim = splitChunks(primaryText.replace(/:/g, ""));
+    if (prim.length === 0)
+        return "";
+    const units = splitChunks(secondaryText).map(unitPattern);
+    if (units.length === 0)
+        return prim.join("");
+    let out = "";
+    let ip = 0;
+    let iu = 0;
+    while (ip < prim.length) {
+        const { count, gaps } = units[iu % units.length];
+        iu++;
+        if (count <= 0)
+            continue;
+        const take = Math.min(count, prim.length - ip);
+        for (let g = 0; g < take; g++) {
+            if (g > 0 && gaps[g - 1])
+                out += ":";
+            out += prim[ip + g];
+        }
+        ip += take;
+    }
+    return out;
+}
+/**
+ * Mirror a bank's instruction text: swap every "<"/">" and append a
+ * compensating "<" after each odd-sided digit. The extra turn corrects
+ * the language's right-leaning default direction for odd polygons, so the
+ * mirrored program traces the counter-clockwise path. Adjacent "<>" pairs
+ * cancel during execution, as usual.
+ */
+function mirrorText(s) {
+    let out = "";
+    for (const c of s) {
+        if (c === "<")
+            out += ">";
+        else if (c === ">")
+            out += "<";
+        else {
+            out += c;
+            const ns = SIDES_BY_INSTRUCTION[c];
+            if (ns !== undefined && ns % 2 === 1)
+                out += "<";
+        }
+    }
+    return out;
+}
+/**
+ * Back up a bank's instruction text: reverse the order of its polygon
+ * chunks and swap every "<"/">" within them, appending a compensating "<"
+ * after each odd-sided digit (the same right-leaning-default correction
+ * the mirror needs). The result walks the path back to where it started,
+ * so "/A 2> vA 2>" always returns the current polygon to the origin line.
+ */
+function backupText(s) {
+    const chunks = splitChunks(s.replace(/:/g, ""));
+    const flipped = chunks.map((c) => {
+        let out = c.replace(/</g, "\u0001").replace(/>/g, "<").replace(/\u0001/g, ">");
+        for (const ch of c) {
+            const ns = SIDES_BY_INSTRUCTION[ch];
+            if (ns !== undefined) {
+                if (ns % 2 === 1)
+                    out += "<";
+                break;
+            }
+        }
+        return out;
+    });
+    return flipped.reverse().join("");
+}
+/**
+ * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank letter A-Z, or an
+ * anonymous [block] which is expanded to its instruction history on a
+ * throwaway set (resolving nested +, v, m, f and <> cancellations).
+ * Returns the operand text and the index of its final token.
+ */
+function readOperand(prog, j, seed, cmd) {
+    const t = prog[j];
+    if (t === "[") {
+        const end = findBlockEnd(prog, j);
+        const inner = prog.slice(j + 1, end).join("");
+        const expanded = execute(seed, inner, new PolygonSet(seed.geometry));
+        return { text: expanded.history, end };
+    }
+    if (t !== undefined && t >= "A" && t <= "Z") {
+        return { text: bank[t.charCodeAt(0) - 65], end: j };
+    }
+    throw new TileDriveError(`'${cmd}' operands must be bank letters A-Z or [blocks]`);
+}
+/** Index of the ']' matching the '[' at `start` (depth-aware). */
+function findBlockEnd(prog, start) {
+    let d = 0;
+    for (let j = start; j < prog.length; j++) {
+        if (prog[j] === "[")
+            d++;
+        else if (prog[j] === "]") {
+            d--;
+            if (d === 0)
+                return j;
+        }
+    }
+    throw new TileDriveError("unmatched '['");
+}
+function execute(current, script, set) {
+    // ',' and '.' are the unshifted forms of '<' and '>': accept them as
+    // left/right rotation instructions.
+    script = script.replace(/,/g, "<").replace(/\./g, ">");
+    // Validate brace balance before mutating anything.
+    let depth = 0;
+    for (const ch of script) {
+        if (ch === "{")
+            depth++;
+        else if (ch === "}") {
+            depth--;
+            if (depth < 0)
+                throw new TileDriveError("unmatched '}'");
+        }
+    }
+    if (depth !== 0)
+        throw new TileDriveError("unmatched '{'");
+    const stack = [];
+    const updates = [];
+    let cur = current;
+    let history = "";
+    let spliced = 0;
+    // A rotation's update is held pending until we know the next
+    // instruction does not cancel it ("<>" / "><" are net-zero pairs).
+    let pendingRotate = null;
+    const flushRotate = () => {
+        if (pendingRotate) {
+            updates.push(pendingRotate);
+            pendingRotate = null;
+        }
+    };
+    // Snapshot of the initial current polygon: "x" resets the turtle to it.
+    const initial = {
+        spec: current.spec,
+        geometry: current.geometry,
+        direction: current.direction,
+        colour: current.colour,
+        leaveTrail: current.leaveTrail,
+    };
+    // The execution program is a mutable character array: v / + / [ ]
+    // splice program text in at the current position, and the history
+    // accumulates from the instructions as they actually run.
+    const prog = script.split("");
+    for (let i = 0; i < prog.length; i++) {
+        const ch = prog[i];
+        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+            continue;
+        }
+        if (ch === ":") {
+            // Chunk glue: inert for drawing (like whitespace), but preserved in
+            // history so a later "m" can merge the surrounding chunks.
+            history += ":";
+            continue;
+        }
+        if (ch === "{") {
+            flushRotate();
+            history += ch;
+            stack.push({
+                poly: cur,
+                direction: cur.direction,
+                colour: cur.colour,
+                leaveTrail: cur.leaveTrail,
+            });
+            continue;
+        }
+        if (ch === "}") {
+            flushRotate();
+            history += ch;
+            const s = stack.pop();
+            s.poly.direction = s.direction;
+            s.poly.colour = s.colour;
+            s.poly.leaveTrail = s.leaveTrail;
+            cur = s.poly;
+            continue;
+        }
+        if (ch === "[") {
+            // Anonymous bank: splice its contents in, executing them once.
+            const end = findBlockEnd(prog, i);
+            const content = prog.slice(i + 1, end);
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i, end - i + 1, ...content);
+            i--; // reprocess this position, now holding the contents
+            continue;
+        }
+        if (ch === "v") {
+            const letter = prog[++i];
+            if (letter === undefined || letter < "A" || letter > "Z") {
+                throw new TileDriveError("'v' must be followed by a bank letter A-Z");
+            }
+            const content = bank[letter.charCodeAt(0) - 65].split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, 0, ...content);
+            continue;
+        }
+        if (ch === "+") {
+            const digitChar = prog[++i];
+            const reps = digitChar !== undefined && /[0-9a-z]/i.test(digitChar)
+                ? parseInt(digitChar, 36)
+                : NaN;
+            if (Number.isNaN(reps)) {
+                throw new TileDriveError("'+' must be followed by a base-36 repetition count (0-9, a-z)");
+            }
+            const target = prog[++i];
+            let content;
+            if (target === "[") {
+                const end = findBlockEnd(prog, i);
+                content = prog.slice(i + 1, end);
+                prog.splice(i, end - i + 1); // drop the block token
+                i--; // position now starts the spliced repetitions
+            }
+            else if (target !== undefined && target >= "A" && target <= "Z") {
+                content = bank[target.charCodeAt(0) - 65].split("");
+            }
+            else {
+                throw new TileDriveError("'+N' must be followed by a bank letter A-Z or a [block]");
+            }
+            spliced += content.length * reps;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            const copies = [];
+            for (let r = 0; r < reps; r++)
+                copies.push(...content);
+            prog.splice(i + 1, 0, ...copies);
+            continue;
+        }
+        if (ch === "m") {
+            // Mix: interleave the chunks of two banks. The first operand names
+            // the primary source, the second the secondary source. Each operand
+            // is a bank letter A-Z or an anonymous [block] (like "+N").
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o1 = readOperand(prog, i + 1, seed, "m");
+            const o2 = readOperand(prog, o1.end + 1, seed, "m");
+            const mixed = mixChunks(splitChunks(o1.text), splitChunks(o2.text));
+            const content = mixed.split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            // Drop the two operand tokens and splice the mixed program in
+            // right after the 'm' (which stays in place and is skipped).
+            prog.splice(i + 1, o2.end - i, ...content);
+            continue;
+        }
+        if (ch === "f") {
+            // Format: re-chunk the primary bank using the colon pattern of the
+            // secondary (format) bank. The primary's own ":" markers are dropped
+            // and the secondary cycles; the primary dictates the output length.
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o1 = readOperand(prog, i + 1, seed, "f");
+            const o2 = readOperand(prog, o1.end + 1, seed, "f");
+            const formatted = formatChunks(o1.text, o2.text);
+            const content = formatted.split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o2.end - i, ...content);
+            continue;
+        }
+        if (ch === "|") {
+            // Mirror: execute the mirror of one bank (clockwise <-> counter-
+            // clockwise). Operand is a bank letter A-Z or an anonymous [block].
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o = readOperand(prog, i + 1, seed, "|");
+            const content = mirrorText(o.text).split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o.end - i, ...content);
+            continue;
+        }
+        if (ch === "/") {
+            // Backup: execute the reverse path of one bank (clockwise <->
+            // counter-clockwise walk-back). Operand is a bank letter A-Z or a
+            // [block]. "/A 2> vA 2>" returns the current to the origin line.
+            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            const o = readOperand(prog, i + 1, seed, "/");
+            const content = backupText(o.text).split("");
+            spliced += content.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o.end - i, ...content);
+            continue;
+        }
+        if (ch === "s") {
+            // Store: dump literal text into a bank slot verbatim, without
+            // touching the current polygon, the set, or the history. The text
+            // is the contents of a [...] block following the bank letter and
+            // must have balanced [] and {}.
+            const letter = prog[++i];
+            if (letter === undefined || letter < "A" || letter > "Z") {
+                throw new TileDriveError("'s' must be followed by a bank letter A-Z");
+            }
+            if (prog[i + 1] !== "[") {
+                throw new TileDriveError("'sL' must be followed by a [text] block");
+            }
+            const end = findBlockEnd(prog, i + 1);
+            const text = prog.slice(i + 2, end).join("");
+            let square = 0;
+            let brace = 0;
+            for (const c of text) {
+                if (c === "[")
+                    square++;
+                else if (c === "]") {
+                    if (--square < 0) {
+                        throw new TileDriveError("unbalanced '[' in stored text");
+                    }
+                }
+                else if (c === "{")
+                    brace++;
+                else if (c === "}") {
+                    if (--brace < 0) {
+                        throw new TileDriveError("unbalanced '{' in stored text");
+                    }
+                }
+            }
+            if (square !== 0 || brace !== 0) {
+                throw new TileDriveError("unbalanced brackets in stored text");
+            }
+            bank[letter.charCodeAt(0) - 65] = text;
+            i = end; // skip the whole block; nothing is executed
+            continue;
+        }
+        if (ch === "?") {
+            // Conditional: probe the state, then splice in one of two banks.
+            // Test kinds: a digit (not 2) -> grow that polygon on the active
+            // edge and run the first bank if it would NOT collide (else the
+            // second); "t" -> run the first bank if the current polygon is
+            // leaving a trail; a colour -> run the first bank if any OTHER
+            // polygon of that colour overlaps the current polygon (the empty
+            // polygon never matches). The test itself runs nothing.
+            const test = prog[++i];
+            if (test === undefined) {
+                throw new TileDriveError("'?' must be followed by a test");
+            }
+            let cond;
+            if (test === "t") {
+                cond = cur.leaveTrail;
+            }
+            else if (test === "2") {
+                throw new TileDriveError("'?' test digit cannot be 2");
+            }
+            else if (SIDES_BY_INSTRUCTION[test] !== undefined) {
+                const [from, to] = cur.edge();
+                const probe = {
+                    a: to,
+                    b: from,
+                    n: SIDES_BY_INSTRUCTION[test],
+                };
+                cond = set.findOverlapping(probe).length === 0;
+            }
+            else if (COLOUR_BY_INSTRUCTION[test] !== undefined) {
+                const want = COLOUR_BY_INSTRUCTION[test];
+                cond = set
+                    .findOverlapping(cur.spec)
+                    .some((p) => p.id !== cur.id && p.colour === want);
+            }
+            else {
+                throw new TileDriveError("'?' must be followed by a digit (not 2), 't', or a colour");
+            }
+            const readBank = (j) => {
+                const t = prog[j];
+                if (t === "[") {
+                    const end = findBlockEnd(prog, j);
+                    return { chars: prog.slice(j + 1, end), end };
+                }
+                if (t !== undefined && t >= "A" && t <= "Z") {
+                    return { chars: bank[t.charCodeAt(0) - 65].split(""), end: j };
+                }
+                throw new TileDriveError("'?' must be followed by two banks (A-Z or [blocks])");
+            };
+            const o1 = readBank(i + 1);
+            const o2 = readBank(o1.end + 1);
+            const chosen = cond ? o1.chars : o2.chars;
+            spliced += chosen.length;
+            if (spliced > MAX_EXPANSION) {
+                throw new TileDriveError("expansion limit exceeded");
+            }
+            prog.splice(i + 1, o2.end - i, ...chosen);
+            continue;
+        }
+        if (ch === "x") {
+            flushRotate();
+            const letter = prog[++i];
+            if (letter === undefined || letter < "A" || letter > "Z") {
+                throw new TileDriveError("'x' must be followed by a bank letter A-Z");
+            }
+            bank[letter.charCodeAt(0) - 65] = history;
+            for (const poly of set.list()) {
+                updates.push({ kind: "remove", polygon: poly });
+                set.remove(poly.id);
+            }
+            history = "";
+            // Reset the turtle to the initial current polygon: a fresh,
+            // unattached copy of it (for defaultCurrent(), the empty polygon
+            // centered on (0,0)).
+            cur = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+                direction: initial.direction,
+                colour: initial.colour,
+                leaveTrail: initial.leaveTrail,
+            });
+            continue;
+        }
+        if (ch === "<" || ch === ">") {
+            const prev = history[history.length - 1];
+            if ((ch === ">" && prev === "<") || (ch === "<" && prev === ">")) {
+                // Net-zero pair: undo the rotation on cur, drop the previous
+                // rotation from history, and discard its pending update. The
+                // pair leaves no trace in history, banks, or updates.
+                if (ch === ">")
+                    cur.right();
+                else
+                    cur.left();
+                history = history.slice(0, -1);
+                pendingRotate = null;
+                continue;
+            }
+            flushRotate();
+            const from = cur.direction;
+            if (ch === "<")
+                cur.left();
+            else
+                cur.right();
+            const to = cur.direction;
+            history += ch;
+            pendingRotate =
+                cur.id !== UNATTACHED_ID && from !== to
+                    ? { kind: "rotate", id: cur.id, from, to }
+                    : null;
+            continue;
+        }
+        if (ch === "t") {
+            flushRotate();
+            history += ch;
+            cur.leaveTrail = !cur.leaveTrail;
+            continue;
+        }
+        const colourIndex = COLOUR_BY_INSTRUCTION[ch];
+        if (colourIndex !== undefined) {
+            flushRotate();
+            history += ch;
+            cur.changeColour(colourIndex);
+            if (cur.leaveTrail)
+                cur = persist(cur, set, updates);
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            flushRotate();
+            history += ch;
+            const step = ch === '"' ? COLOUR_STEP_UP : COLOUR_STEP_DOWN;
+            cur.changeColour(step[cur.colour]);
+            if (cur.leaveTrail)
+                cur = persist(cur, set, updates);
+            continue;
+        }
+        const ns = SIDES_BY_INSTRUCTION[ch];
+        if (ns === undefined) {
+            throw new TileDriveError(`unknown instruction '${ch}'`);
+        }
+        flushRotate();
+        history += ch;
+        // Grow on the active edge, traversed in reverse.
+        const [from, to] = cur.edge();
+        const spec = { a: to, b: from, n: ns };
+        const grown = new RegularPolygon(UNATTACHED_ID, spec, cur.geometry, {
+            colour: cur.colour,
+            leaveTrail: cur.leaveTrail,
+            // direction omitted: defaults to the edge opposite the shared one
+        });
+        if (grown.leaveTrail)
+            cur = persist(grown, set, updates);
+        else
+            cur = grown;
+    }
+    flushRotate();
+    return { current: cur, updates, history };
+}
+/**
+ * Reverse a list of updates from execute(), restoring the set's prior
+ * state (applied in reverse order). Note: the caller's "current"
+ * variable still points at whatever execute() left; polygons removed
+ * and restored keep their original ids and attributes.
+ */
+function undo(set, updates) {
+    for (let i = updates.length - 1; i >= 0; i--) {
+        const u = updates[i];
+        switch (u.kind) {
+            case "add":
+                set.remove(u.polygon.id);
+                break;
+            case "remove":
+                set.restore(u.polygon);
+                break;
+            case "rotate": {
+                const poly = set.get(u.id);
+                if (poly)
+                    poly.direction = u.from;
+                break;
+            }
+        }
+    }
+}
+/** Convenience: execute starting from defaultCurrent() on a Euclidean set. */
+function run(script, set, current = defaultCurrent()) {
+    return execute(current, script, set);
+}
+function cssColour(index) {
+    const c = TD_COLOURS[((index % 10) + 10) % 10];
+    return `rgb(${c.r},${c.g},${c.b})`;
+}
+function unionBox(boxes) {
+    if (boxes.length === 0)
+        return null;
+    let b = { ...boxes[0] };
+    for (const x of boxes.slice(1)) {
+        b = {
+            minX: Math.min(b.minX, x.minX),
+            minY: Math.min(b.minY, x.minY),
+            maxX: Math.max(b.maxX, x.maxX),
+            maxY: Math.max(b.maxY, x.maxY),
+        };
+    }
+    return b;
+}
+function makeView(set, current, opts) {
+    const scale = opts.scale ?? 100;
+    const padding = opts.padding ?? 8;
+    const boxes = set.list().map((p) => p.bbox);
+    if (current)
+        boxes.push(current.bbox);
+    if (opts.seed)
+        boxes.push(opts.seed.bbox);
+    const content = unionBox(boxes) ?? { minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 };
+    const w = opts.width ?? Math.round((content.maxX - content.minX) * scale) + 2 * padding;
+    const h = opts.height ?? Math.round((content.maxY - content.minY) * scale) + 2 * padding;
+    return {
+        minX: content.minX,
+        minY: content.minY,
+        maxY: content.maxY,
+        scale,
+        width: w,
+        height: h,
+        padding,
+        flipY: opts.flipY ?? true,
+    };
+}
+function tx(view, x) {
+    return (x - view.minX) * view.scale + view.padding;
+}
+function ty(view, y) {
+    const s = view.flipY ? view.maxY - y : y - view.minY;
+    return s * view.scale + view.padding;
+}
+const fmt = (n) => {
+    const r = Math.round(n * 1000) / 1000;
+    return Object.is(r, -0) ? "0" : String(r);
+};
+/**
+ * Render a PolygonSet (and optionally its current polygon) onto a
+ * canvas-like 2D context. Tiles are filled from TD_COLOURS; the current
+ * polygon is outlined and its active edge highlighted. A seed polygon
+ * (e.g. the initial current from defaultCurrent()) is drawn last, as a
+ * bold dashed outline on top of everything, when provided via opts.seed.
+ */
+function drawToCanvas(ctx, set, current, opts = {}) {
+    const view = makeView(set, current, opts);
+    if (ctx.fillRect) {
+        ctx.fillStyle = opts.background ?? "#ffffff";
+        ctx.fillRect(0, 0, view.width, view.height);
+    }
+    const tracePolygon = (poly) => {
+        ctx.beginPath();
+        const vs = poly.vertices;
+        ctx.moveTo(tx(view, vs[0].x), ty(view, vs[0].y));
+        for (let i = 1; i < vs.length; i++) {
+            ctx.lineTo(tx(view, vs[i].x), ty(view, vs[i].y));
+        }
+        if (poly.n > 2)
+            ctx.closePath();
+    };
+    for (const poly of set) {
+        tracePolygon(poly);
+        if (poly.n === 2) {
+            ctx.strokeStyle = cssColour(poly.colour);
+            ctx.lineWidth = opts.tileLineWidth ?? 2;
+            ctx.stroke();
+        }
+        else {
+            ctx.fillStyle = cssColour(poly.colour);
+            ctx.fill();
+            ctx.strokeStyle = opts.tileStroke ?? "rgba(0,0,0,0.25)";
+            ctx.lineWidth = opts.tileLineWidth ?? 2;
+            ctx.stroke();
+        }
+    }
+    if (current) {
+        tracePolygon(current);
+        ctx.strokeStyle = opts.currentStroke ?? "#111111";
+        ctx.lineWidth = opts.currentLineWidth ?? 3;
+        ctx.stroke();
+        if (opts.showActiveEdge ?? true) {
+            const [from, to] = current.edge();
+            ctx.beginPath();
+            ctx.moveTo(tx(view, from.x), ty(view, from.y));
+            ctx.lineTo(tx(view, to.x), ty(view, to.y));
+            ctx.strokeStyle = opts.activeEdgeStroke ?? "#e11d48";
+            ctx.lineWidth = opts.activeEdgeLineWidth ?? 4;
+            ctx.stroke();
+        }
+    }
+    if (opts.seed) {
+        tracePolygon(opts.seed);
+        if (ctx.setLineDash)
+            ctx.setLineDash(opts.seedDash ?? [8, 5]);
+        ctx.strokeStyle = opts.seedStroke ?? "#000000";
+        ctx.lineWidth = opts.seedLineWidth ?? 3;
+        ctx.stroke();
+        if (ctx.setLineDash)
+            ctx.setLineDash([]);
+    }
+}
+/**
+ * Render a PolygonSet (and optionally its current polygon) as a
+ * standalone SVG document string. Same visual conventions as
+ * drawToCanvas (including the opts.seed dashed outline); returns the
+ * markup, touching no DOM.
+ */
+function toSVG(set, current, opts = {}) {
+    const view = makeView(set, current, opts);
+    const parts = [];
+    parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${view.width}" height="${view.height}" viewBox="0 0 ${view.width} ${view.height}">`);
+    parts.push(`<rect width="100%" height="100%" fill="${opts.background ?? "#ffffff"}"/>`);
+    for (const poly of set) {
+        const pts = poly.vertices
+            .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+            .join(" ");
+        const colour = cssColour(poly.colour);
+        if (poly.n === 2) {
+            parts.push(`<polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="${opts.tileLineWidth ?? 2}"/>`);
+        }
+        else {
+            parts.push(`<polygon points="${pts}" fill="${colour}" stroke="${opts.tileStroke ?? "rgba(0,0,0,0.25)"}" stroke-width="${opts.tileLineWidth ?? 2}"/>`);
+        }
+    }
+    if (current) {
+        const pts = current.vertices
+            .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+            .join(" ");
+        parts.push(`<polygon points="${pts}" fill="none" stroke="${opts.currentStroke ?? "#111111"}" stroke-width="${opts.currentLineWidth ?? 3}"/>`);
+        if (opts.showActiveEdge ?? true) {
+            const [from, to] = current.edge();
+            parts.push(`<line x1="${fmt(tx(view, from.x))}" y1="${fmt(ty(view, from.y))}" x2="${fmt(tx(view, to.x))}" y2="${fmt(ty(view, to.y))}" stroke="${opts.activeEdgeStroke ?? "#e11d48"}" stroke-width="${opts.activeEdgeLineWidth ?? 4}"/>`);
+        }
+    }
+    if (opts.seed) {
+        const pts = opts.seed.vertices
+            .map((p) => `${fmt(tx(view, p.x))},${fmt(ty(view, p.y))}`)
+            .join(" ");
+        const tag = opts.seed.n === 2 ? "polyline" : "polygon";
+        parts.push(`<${tag} points="${pts}" fill="none" stroke="${opts.seedStroke ?? "#000000"}" stroke-width="${opts.seedLineWidth ?? 3}" stroke-dasharray="${(opts.seedDash ?? [8, 5]).join(",")}" stroke-linecap="round"/>`);
+    }
+    parts.push("</svg>");
+    return parts.join("\n");
+}
+//# sourceMappingURL=tileDrive.js.map
+globalThis.TDAI = {
+    InvalidPolygonError,
+    EuclideanGeometry,
+    TD_COLOURS,
+    TD_COLOUR_COUNT,
+    COLOUR_BY_INSTRUCTION,
+    wrapIndex,
+    RegularPolygon,
+    UNATTACHED_ID,
+    PolygonSet,
+    RTreeIndex,
+    execute,
+    undo,
+    run,
+    defaultCurrent,
+    drawToCanvas,
+    toSVG,
+    TileDriveError,
+    SIDES_BY_INSTRUCTION,
+    bank,
+    resetBank,
+  };
+})();
+</script>
+<script>
+(function () {
+  "use strict";
+  const T = globalThis.TDAI;
+
+  const COLOUR_CHARS = "royglbp iak".replace(/ /g, "");
+  const DIGITS = "0123456789";
+  const TURNS = "><.,";
+  const SINGLE = new Set(
+    [...DIGITS, ...COLOUR_CHARS, ...TURNS, "t", "{", "}", '"', "'", ":"],
+  );
+
+  // Instruction builders: how many operands, and what each operand is.
+  // letters = bank letter A-Z; block = a balanced [..] anonymous bank;
+  // either = letter or block; test = digit(1,3-9,0), t, or colour;
+  // count = base-36 repetition count (0-9, a-z).
+  const BUILDERS = {
+    x: [{ kind: "letters" }],
+    v: [{ kind: "letters" }],
+    "|": [{ kind: "either" }],
+    "/": [{ kind: "either" }],
+    "+": [{ kind: "count" }, { kind: "either" }],
+    m: [{ kind: "either" }, { kind: "either" }],
+    f: [{ kind: "either" }, { kind: "either" }],
+    s: [{ kind: "letters" }, { kind: "block" }],
+    "?": [{ kind: "test" }, { kind: "either" }, { kind: "either" }],
+    "[": [{ kind: "blockFirst" }],
+  };
+
+  const script = document.getElementById("script");
+  const status = document.getElementById("status");
+  const canvas = document.getElementById("canvas");
+  const stage = document.getElementById("stage");
+  const buildEl = document.getElementById("build");
+  const emptyNote = document.getElementById("empty-note");
+  const ctx = canvas.getContext("2d");
+
+  // ---- Model --------------------------------------------------------
+  // tokens: committed atomic instructions; cursor: index between tokens
+  // (0..tokens.length); build: partial instruction text or null.
+  let tokens = [];
+  let cursor = 0;
+  let build = null; // { start: string, spec: [...], operands: [..], arg: string }
+  let buildBad = false;
+
+  function fullScript() {
+    return tokens.join("");
+  }
+
+  function promptFor() {
+    if (!build) return "";
+    const op = build.spec[build.operands.length];
+    if (!op) return "";
+    switch (op.kind) {
+      case "letters": return "bank letter A-Z";
+      case "count": return "count 0-9/a-z";
+      case "block": return "store text [..]";
+      case "blockFirst": return "anonymous block [..]";
+      case "either": return "bank letter A-Z or [block]";
+      case "test": return "test: digit, t, or colour";
+      default: return "";
+    }
+  }
+
+  // ---- Rendering: canvas -------------------------------------------
+  function tokenClass(tok) {
+    const c = tok[0];
+    if (SIDES[tok[0]] !== undefined) {
+      // Only a bare digit token is a polygon; compound tokens are "other".
+      if (tok.length === 1) return "tok-dig";
+    }
+    if (tok.length === 1 && COLOUR_CHARS.indexOf(tok) >= 0) return "tok-col";
+    if (tok.length === 1 && TURNS.indexOf(tok) >= 0) return "tok-trn";
+    return "tok-oth";
+  }
+
+  let SIDES = null; // set after T is available
+
+  function sizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = stage.clientWidth || 300;
+    const h = stage.clientHeight || 200;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    return { dpr, w, h };
+  }
+
+  function render() {
+    SIDES = T.SIDES_BY_INSTRUCTION;
+    const { dpr } = sizeCanvas();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    T.resetBank();
+    const set = new T.PolygonSet(new T.EuclideanGeometry());
+    const seed = T.defaultCurrent();
+    let current;
+    let error = null;
+    try {
+      current = T.execute(seed, fullScript(), set).current;
+    } catch (err) {
+      current = seed;
+      error = err;
+    }
+
+    // Fit the content to the canvas, but never zoom in closer than a
+    // 5x5 world-unit window centered on the origin: the view always
+    // covers [-2.5, 2.5]^2 at minimum (0,0 at the centre).
+    const boxes = set.list().map((p) => p.bbox);
+    boxes.push(current.bbox, seed.bbox);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const b of boxes) {
+      minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
+      maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
+    }
+    if (!isFinite(minX)) { minX = -0.5; maxX = 0.5; minY = -0.5; maxY = 0.5; }
+    // The bounds drawToCanvas will use internally (the real content bbox).
+    const realMinX = minX;
+    const realMaxY = maxY;
+    // Window half-extents: at least the 5x5 minimum, otherwise large enough
+    // to contain the content symmetrically about the origin (0,0).
+    const halfX = Math.max(2.5, -minX, maxX);
+    const halfY = Math.max(2.5, -minY, maxY);
+    const pad = 24;
+    const spanX = 2 * halfX;
+    const spanY = 2 * halfY;
+    const availW = canvas.width / dpr - 2 * pad;
+    const availH = canvas.height / dpr - 2 * pad;
+    let scale = Math.min(availW / spanX, availH / spanY);
+    if (!isFinite(scale) || scale <= 0) scale = 100;
+    scale = Math.min(scale, 100000);
+
+    const viewW = canvas.width / dpr;
+    const viewH = canvas.height / dpr;
+
+    // drawToCanvas maps the *real* content bbox: world realMinX -> screen 0,
+    // world realMaxY -> screen 0 (padding 0, flipY). Find where world (0,0)
+    // lands, then translate so it sits at the canvas centre.
+    const zeroX = (0 - realMinX) * scale;
+    const zeroY = (realMaxY - 0) * scale;
+    const originX = viewW / 2 - zeroX;
+    const originY = viewH / 2 - zeroY;
+
+    ctx.save();
+    ctx.translate(originX, originY);
+    T.drawToCanvas(ctx, set, current, {
+      scale: scale,
+      width: viewW,
+      height: viewH,
+      padding: 0,
+      flipY: true,
+      seed: seed,
+      showActiveEdge: true,
+    });
+    ctx.restore();
+
+    emptyNote.style.opacity = set.size === 0 && tokens.length === 0 ? "1" : "0";
+
+    // Status bar.
+    status.classList.toggle("error", !!error);
+    if (error) {
+      status.textContent = "ERROR: " + (error.message || String(error));
+    } else {
+      status.textContent =
+        "tiles " + set.size +
+        " · n=" + current.n + " dir=" + current.direction +
+        " colour=" + current.colour + " trail=" + current.leaveTrail +
+        (build ? " · building: " + build.start + build.operands.join("") + build.arg : "");
+    }
+
+    return set;
+  }
+
+  // ---- Rendering: text panel ---------------------------------------
+  function renderPanel() {
+    script.innerHTML = "";
+    const frag = document.createDocumentFragment();
+
+    function addToken(text, cls) {
+      const span = document.createElement("span");
+      span.className = "tok " + cls;
+      span.textContent = text;
+      frag.appendChild(span);
+    }
+    function addCaret() {
+      const c = document.createElement("span");
+      c.className = "caret";
+      frag.appendChild(c);
+    }
+
+    for (let i = 0; i < tokens.length; i++) {
+      if (i === cursor) addCaret();
+      addToken(tokens[i], tokenClass(tokens[i]));
+    }
+    if (cursor === tokens.length) addCaret();
+
+    script.appendChild(frag);
+  }
+
+  // ---- Rendering: floating build panel -----------------------------
+  function renderBuild() {
+    if (!build) {
+      buildEl.classList.remove("show", "bad");
+      buildEl.textContent = "";
+      return;
+    }
+    buildEl.classList.add("show");
+    buildEl.classList.toggle("bad", buildBad);
+    buildEl.innerHTML = "";
+    const p = document.createElement("span");
+    p.className = "partial";
+    p.textContent = build.start + build.operands.join("") + build.arg;
+    buildEl.appendChild(p);
+    const car = document.createElement("span");
+    car.className = "car";
+    buildEl.appendChild(car);
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = promptFor() || "Esc to cancel";
+    buildEl.appendChild(hint);
+
+    // Position above the caret (bottom-centre of the text panel).
+    const panelRect = document.getElementById("panel").getBoundingClientRect();
+    const bodyRect = document.body.getBoundingClientRect();
+    const caret = script.querySelector(".caret");
+    let cx;
+    if (caret) {
+      const r = caret.getBoundingClientRect();
+      cx = r.left - bodyRect.left;
+    } else {
+      cx = 14;
+    }
+    const top = panelRect.top - bodyRect.top - buildEl.offsetHeight - 8;
+    buildEl.style.left = Math.max(8, cx) + "px";
+    buildEl.style.top = (top > 0 ? top : panelRect.bottom - bodyRect.top + 8) + "px";
+  }
+
+  function rerender() {
+    render();
+    renderPanel();
+    renderBuild();
+  }
+
+  // ---- Instruction completion --------------------------------------
+  function operandsDone(op, arg) {
+    switch (op.kind) {
+      case "letters": return /^[A-Z]$/.test(arg);
+      case "count": return /^[0-9a-z]$/i.test(arg);
+      case "block":
+      case "blockFirst":
+        return arg.length >= 2 && balanced(arg) === 0 && arg[0] === "[";
+      case "either":
+        if (/^[A-Z]$/.test(arg)) return true;
+        return arg[0] === "[" && arg.length >= 2 && balanced(arg) === 0;
+      case "test":
+        return arg.length === 1 &&
+          (arg === "t" || (arg !== "2" && /[0-9]/.test(arg)) ||
+            COLOUR_CHARS.indexOf(arg) >= 0);
+      default: return false;
+    }
+  }
+
+  function balanced(s) {
+    let square = 0, brace = 0;
+    for (const c of s) {
+      if (c === "[") square++;
+      else if (c === "]") { square--; if (square < 0) return 999; }
+      else if (c === "{") brace++;
+      else if (c === "}") { brace--; if (brace < 0) return 999; }
+    }
+    return square + brace === 0 ? 0 : (square || brace || 999);
+  }
+
+  function startBuild(ch) {
+    const spec = BUILDERS[ch];
+    if (spec.length === 1 && spec[0].kind === "blockFirst") {
+      // A top-level "[" is itself the operand's opening bracket.
+      build = { start: "", spec: spec, operands: [], arg: "[" };
+    } else {
+      build = { start: ch, spec: spec, operands: [], arg: "" };
+    }
+    buildBad = false;
+  }
+
+  function buildChar(ch) {
+    const op = build.spec[build.operands.length];
+    if (!op) return;
+    const arg = build.arg + ch;
+    if (operandsDone(op, arg)) {
+      build.operands.push(arg);
+      build.arg = "";
+      buildBad = false;
+      if (build.operands.length === build.spec.length) {
+        commit(build.start + build.operands.join(""));
+        build = null;
+      }
+    } else if (partialOk(op, arg)) {
+      build.arg = arg;
+      buildBad = false;
+    } else {
+      buildBad = true;
+      // Reject the keystroke (don't append), leaving arg unchanged.
+    }
+  }
+
+  function partialOk(op, arg) {
+    // Only reject arrows that can never become a valid operand.
+    switch (op.kind) {
+      case "letters": return /^[A-Z]?$/.test(arg);
+      case "count": return /^[0-9a-z]?$/i.test(arg);
+      case "block":
+      case "blockFirst": return arg[0] === "[" && blockPrefixOk(arg);
+      case "either":
+        if (arg[0] === "[") return blockPrefixOk(arg);
+        return /^[A-Z]?$/.test(arg);
+      case "test":
+        return arg.length <= 1 &&
+          (arg === "" || arg === "t" || (arg !== "2" && /[0-9]/.test(arg)) ||
+            COLOUR_CHARS.indexOf(arg) >= 0);
+      default: return true;
+    }
+  }
+
+  function blockPrefixOk(arg) {
+    // Must start with "[", keep [] and {} non-negative, and once the
+    // outer "[" closes everything is balanced & complete.
+    if (arg[0] !== "[") return false;
+    let square = 0, brace = 0;
+    for (const c of arg) {
+      if (c === "[") square++;
+      else if (c === "]") { square--; if (square < 0) return false; }
+      else if (c === "{") brace++;
+      else if (c === "}") { brace--; if (brace < 0) return false; }
+    }
+    return true;
+  }
+
+  function commit(text) {
+    tokens.splice(cursor, 0, text);
+    cursor++;
+    build = null;
+    buildBad = false;
+  }
+
+  // ---- Key handling -------------------------------------------------
+  function onKey(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key;
+
+    if (k === "Escape") {
+      if (build) { build = null; buildBad = false; e.preventDefault(); rerender(); }
+      return;
+    }
+    if (k === "Backspace") {
+      e.preventDefault();
+      if (build) {
+        if (build.arg.length > 0) { build.arg = build.arg.slice(0, -1); buildBad = false; }
+        else if (build.operands.length > 0) {
+          build.arg = build.operands.pop();
+        } else {
+          build = null;
+        }
+      } else if (cursor > 0) {
+        tokens.splice(cursor - 1, 1);
+        cursor--;
+      }
+      rerender();
+      return;
+    }
+    if (k === "Delete") {
+      e.preventDefault();
+      if (build) { build = null; }
+      else if (cursor < tokens.length) tokens.splice(cursor, 1);
+      rerender();
+      return;
+    }
+    if (k === "ArrowLeft") {
+      e.preventDefault();
+      if (build) return;
+      if (cursor > 0) cursor--;
+      rerender();
+      return;
+    }
+    if (k === "ArrowRight") {
+      e.preventDefault();
+      if (build) return;
+      if (cursor < tokens.length) cursor++;
+      rerender();
+      return;
+    }
+    if (k === "Home") { e.preventDefault(); if (!build) { cursor = 0; rerender(); } return; }
+    if (k === "End") { e.preventDefault(); if (!build) { cursor = tokens.length; rerender(); } return; }
+    if (k === "Enter") { e.preventDefault(); return; }
+
+    if (k.length !== 1) return;
+
+    // Ignore whitespace; the language ignores it too.
+    if (k === " " || k === "\t" || k === "\n" || k === "\r") { e.preventDefault(); return; }
+
+    e.preventDefault();
+    if (build) {
+      buildChar(k);
+    } else if (BUILDERS[k]) {
+      if (BUILDERS[k].length === 0) {
+        commit(k);
+      } else {
+        startBuild(k);
+      }
+    } else if (SINGLE.has(k)) {
+      commit(k);
+    } else {
+      return;
+    }
+    rerender();
+  }
+
+  // ---- Wiring -------------------------------------------------------
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", () => rerender());
+
+  SIDES = T.SIDES_BY_INSTRUCTION;
+  rerender();
+})();
+</script>
+</body>
+</html>

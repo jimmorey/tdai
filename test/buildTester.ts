@@ -7,58 +7,8 @@
  *
  * Run with: npm run tester  (or node dist/test/buildTester.js)
  */
-import { readFileSync, writeFileSync } from "node:fs";
-
-const root = new URL("../../", import.meta.url);
-const read = (p: string): string => readFileSync(new URL(p, root), "utf8");
-
-/** Convert a compiled ESM file (no re-exports) to classic-script text. */
-function toClassic(esm: string): string {
-  return esm
-    .split("\n")
-    .filter((line) => !/^import .*;$/.test(line))
-    .map((line) => (line.startsWith("export ") ? line.slice(7) : line))
-    .join("\n");
-}
-
-const LIB_FILES = [
-  "dist/src/types.js",
-  "dist/src/colours.js",
-  "dist/src/euclidean.js",
-  "dist/src/polygon.js",
-  "dist/src/polygonSet.js",
-  "dist/src/tileDrive.js",
-];
-
-const bundle = [
-  "(function () {",
-  read("node_modules/rbush/rbush.js"),
-  "var RBush = globalThis.RBush;",
-  ...LIB_FILES.map((f) => toClassic(read(f))),
-  `globalThis.TDAI = {
-    InvalidPolygonError,
-    EuclideanGeometry,
-    TD_COLOURS,
-    TD_COLOUR_COUNT,
-    COLOUR_BY_INSTRUCTION,
-    wrapIndex,
-    RegularPolygon,
-    UNATTACHED_ID,
-    PolygonSet,
-    RTreeIndex,
-    execute,
-    undo,
-    run,
-    defaultCurrent,
-    drawToCanvas,
-    toSVG,
-    TileDriveError,
-    SIDES_BY_INSTRUCTION,
-    bank,
-    resetBank,
-  };`,
-  "})();",
-].join("\n");
+import { writeFileSync } from "node:fs";
+import { assertSelfContained, bundle, rootUrl } from "./bundle.js";
 
 const page = `<!DOCTYPE html>
 <html lang="en">
@@ -149,20 +99,9 @@ ${bundle}
 </html>
 `;
 
-const outPath = new URL("TDTest.html", root);
+const outPath = rootUrl("TDTest.html");
 
-// Offline guard: the page must run straight from file:// with no network
-// access. Reject any external resource reference. The SVG XML namespace
-// URI is an identifier (never fetched), so it is allowed.
-const externalUrls = (page.match(/https?:\/\/[^\s"'<>)]+/g) ?? []).filter(
-  (u) => u !== "http://www.w3.org/2000/svg",
-);
-const externalTags = page.match(/<script[^>]*\bsrc\s*=|<link\b[^>]*\bhref\s*=|type="module"|\bimport\s*\(/gi) ?? [];
-if (externalUrls.length || externalTags.length) {
-  throw new Error(
-    `TDTest.html is not self-contained.\nURLs: ${externalUrls.join(", ") || "none"}\nTags: ${externalTags.join(" | ") || "none"}`,
-  );
-}
+assertSelfContained(page);
 
 writeFileSync(outPath, page, "utf8");
 console.log(`wrote ${outPath.pathname} (${page.length} bytes, self-contained)`);
