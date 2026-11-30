@@ -382,13 +382,22 @@ ${bundle}
       if (drag.preview.n > 2) ctx.fill();
       ctx.restore();
       ctx.strokeStyle = "#0ea5e9"; ctx.lineWidth = 3; ctx.stroke();
-      // Link line from origin polygon centre to pointer.
-      if (drag.pointer) {
+      // Link line from origin polygon centre to the preview's centre.
+      const pv = drag.preview;
+      if (pv.n > 2) {
+        const pc = pv.geometry.circumcenter(pv.spec.a, pv.spec.b, pv.n);
+        const [psx, psy] = toScreen(pc);
         const [ox, oy] = toScreen(drag.originCenter);
-        ctx.beginPath(); ctx.moveTo(ox, oy);
-        ctx.lineTo(drag.pointer[0], drag.pointer[1]);
+        ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(psx, psy);
         ctx.strokeStyle = "rgba(14,165,233,0.5)"; ctx.lineWidth = 2;
         ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]);
+        // Centre marker: the pointer sits here, showing the new centre.
+        ctx.beginPath();
+        ctx.moveTo(psx - 6, psy); ctx.lineTo(psx + 6, psy);
+        ctx.moveTo(psx, psy - 6); ctx.lineTo(psx, psy + 6);
+        ctx.strokeStyle = "#0369a1"; ctx.lineWidth = 2; ctx.stroke();
+        ctx.beginPath(); ctx.arc(psx, psy, 3, 0, Math.PI * 2);
+        ctx.fillStyle = "#0ea5e9"; ctx.fill();
       }
     }
 
@@ -679,14 +688,30 @@ ${bundle}
     return best;
   }
 
-  function sideCountFor(poly, world) {
-    // Pointer distance from the polygon centre -> side count 2..11.
+  function sideCountFor(poly, edge, world) {
+    // Choose the side count (2..11) whose new polygon would have its
+    // CENTRE closest to the pointer, so the pointer reads as the centre of
+    // the polygon being painted. The new polygon grows across a fixed edge
+    // of length s, so its circumcentre sits at
+    //   edgeMidpoint + outwardNormal * apothem(n),
+    // with apothem(n) = s / (2 tan(pi/n)) (0 for the n = 2 line).
     const geom = poly.geometry;
-    const centre = geom.circumcenter(poly.spec.a, poly.spec.b, poly.n);
-    const dist = Math.hypot(world.x - centre.x, world.y - centre.y);
-    const unit = geom.edgeLength(poly.spec.a, poly.spec.b) || 1;
-    const sides = 2 + Math.round(dist / unit);
-    return Math.max(2, Math.min(11, sides));
+    const vs = poly.vertices;
+    const a = vs[edge], b = vs[(edge + 1) % vs.length];
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    // Outward unit normal (away from the origin polygon's centre).
+    const c = geom.circumcenter(poly.spec.a, poly.spec.b, poly.n);
+    let nx = mx - c.x, ny = my - c.y;
+    const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+    const s = geom.edgeLength(poly.spec.a, poly.spec.b) || 1;
+    let best = 2, bestD = Infinity;
+    for (let n = 2; n <= 11; n++) {
+      const apothem = s / (2 * Math.tan(Math.PI / n));
+      const cx = mx + nx * apothem, cy = my + ny * apothem;
+      const d = Math.hypot(world.x - cx, world.y - cy);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
   }
 
   function previewPolygon(originPoly, edge, sides) {
@@ -764,7 +789,7 @@ ${bundle}
     const geom = originPoly.geometry;
     const world = toWorld(sx, sy);
     const edge = nearestEdge(originPoly, world);
-    const sides = sideCountFor(originPoly, world);
+    const sides = sideCountFor(originPoly, edge, world);
     const preview = previewPolygon(originPoly, edge, sides);
     const centre = geom.circumcenter(originPoly.spec.a, originPoly.spec.b, originPoly.n);
     drag = {
@@ -780,7 +805,7 @@ ${bundle}
     if (drag) {
       const world = toWorld(sx, sy);
       drag.edge = nearestEdge(drag.originPoly, world);
-      drag.sides = sideCountFor(drag.originPoly, world);
+      drag.sides = sideCountFor(drag.originPoly, drag.edge, world);
       drag.preview = previewPolygon(drag.originPoly, drag.edge, drag.sides);
       drag.pointer = [sx, sy];
       drag.moved = true;
