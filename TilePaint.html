@@ -2874,92 +2874,90 @@ globalThis.TDAI = {
     } catch (e) { return null; }
   }
 
-  // Insert a "{" + program + "}" branch so that it grows from the polygon
-  // created by token k and is the LAST branch off it, without altering the
-  // main path. The polygon created by token k is current from k+1 until the
-  // first "}" that returns to a shallower brace level. If that owned region
-  // is non-empty we wrap it in its own braces (so the origin is current
-  // again afterwards) and append the new branch after it; otherwise the
-  // branch goes immediately after k. Either way the branch executes last
-  // among the origin's children.
-  function insertBranch(k, program) {
-    const level = braceLevel(k);
-    // Find the end of the region the origin owns.
-    let end = k + 1;
-    let depth = level;
-    for (; end < tokens.length; end++) {
-      const ch = tokens[end];
-      if (ch === "{") depth++;
-      else if (ch === "}") {
-        if (depth - 1 < level) break;
-        depth--;
-      }
-    }
-    const regionStart = k + 1;
-    const regionLen = end - regionStart;
-    const branch = ["{", ...program.split(""), "}"];
-    if (regionLen > 0) {
-      // Wrap the existing continuation in braces, then add the branch
-      // after the closing brace so it executes last.
-      const wrapped = ["{", ...tokens.slice(regionStart, end), "}", ...branch];
-      tokens.splice(regionStart, regionLen, ...wrapped);
-      return regionStart + wrapped.length;
-    }
-    // No owned region: place the branch right after k.
-    tokens.splice(regionStart, 0, ...branch);
-    return regionStart + branch.length;
-  }
-
-  // Brace depth just before token index i (0-based).
-  function braceLevel(i) {
-    let d = 0;
-    for (let j = 0; j < i && j < tokens.length; j++) {
-      if (tokens[j] === "{") d++;
-      else if (tokens[j] === "}") d--;
-    }
-    return d;
-  }
-
-  // Remove redundant brace nesting introduced by drag insertion. A group
-  // "{ B }" whose body B is nothing but complete sibling groups
-  // "{..}{..}..." saves the current polygon, runs a sequence that already
-  // restores it, and restores it again — so the outer pair is redundant
-  // and both tokens can be dropped. Applied repeatedly to a fixpoint.
-  // The caret index is adjusted for the removed tokens and returned.
-  function simplifyBranches(caret) {
-    for (let pass = 0; pass < 1000; pass++) {
-      const pair = findRedundantPair();
-      if (!pair) break;
-      tokens.splice(pair.close, 1);   // drop the "}" first (higher index)
-      tokens.splice(pair.open, 1);    // then the "{"
-      if (pair.open < caret) caret--;
-      if (pair.close < caret) caret--;
-    }
-    return caret;
-  }
-
-  // Find the first redundant outer brace pair. Returns {open, close} (current
-  // indices) or null.
-  function findRedundantPair() {
+  // ---- Polygon tree ------------------------------------------------
+  // The code is the serialization of a forest of polygon nodes. A node is
+  // one growth step: the modifier instructions (turns / colour / trail)
+  // that prepare the current polygon, a digit that grows the new polygon,
+  // and the list of child polygons grown from it. Keeping the tree as the
+  // structure (rather than patching a token string) means branches can only
+  // be inserted where they really belong, so no redundant nesting arises.
+  //
+  // parseForest()  : tokens -> { roots, nodeByDigit, tail }  (nodeByDigit
+  //                  maps a token index to the node its digit created; tail
+  //                  is the run of modifier tokens after the last digit,
+  //                  which belongs to no node but must round-trip)
+  // serialize()    : roots  -> tokens (canonical: a final, terminal child
+  //                  chains on without braces; every other child is braced).
+  //                  When 'mark' is given, mark.pos is set to the index of
+  //                  that node's digit token in the output.
+  function parseForest(toks) {
+    const ROOT = { digitToken: -1 };
+    const roots = [];
+    const nodeByDigit = new Map();
     const stack = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const ch = tokens[i];
-      if (ch === "{") {
-        stack.push({ open: i, pure: true });
-      } else if (ch === "}") {
-        const top = stack.pop();
-        if (!top) continue;
-        // "pure" means the body held only complete sibling groups (or was
-        // empty): running it leaves the current polygon unchanged, so the
-        // surrounding braces do nothing.
-        if (top.pure) return { open: top.open, close: i };
+    let current = ROOT;
+    let mods = [];
+    let lastDigit = -1;
+    let unmatched = 0;         // currently unmatched '{' count
+    let openAtLast = 0;        // unmatched '{' right after the last digit
+    for (let i = 0; i < toks.length; i++) {
+      const ch = toks[i];
+      if (ch === "{") { unmatched++; stack.push(current); continue; }
+      if (ch === "}") { unmatched--; current = stack.pop() || ROOT; if (unmatched < 0) unmatched = 0; continue; }
+      const ns = SIDES[ch];
+      if (ns === undefined) { mods.push(ch); continue; }
+      const node = { mods, digit: ch, children: [], digitToken: i };
+      (current === ROOT ? roots : current.children).push(node);
+      nodeByDigit.set(i, node);
+      current = node;
+      mods = [];
+      lastDigit = i;
+      openAtLast = unmatched;
+    }
+    // Tokens after the last digit: leading modifiers there are modifiers of
+    // the NEXT node the user types and must round-trip; trailing '}'s close
+    // groups already accounted for by the tree (serialize re-emits those
+    // braces around the children that need them) and are dropped. A '{'
+    // opened after the last digit is unmatched code (the page would show a
+    // parse error) — keep from there on so the error state survives too.
+    const cut = toks.length - openAtLast;
+    return { roots, nodeByDigit, tail: toks.slice(lastDigit + 1, Math.max(lastDigit + 1, cut)) };
+  }
+
+  // Serialize a node/forest to a canonical token list. A node's final child
+  // always chains on WITHOUT braces (the origin is current right after its
+  // digit, so it reads as the plain path continuation — e.g. 4{3}4 rather
+  // than 4{3}{4}); every other child is wrapped in its own braces. Roots
+  // behave like the children of a virtual root, so each root but the last
+  // is braced and the final root chains on bare.
+  function serialize(roots, tail, mark) {
+    const out = [];
+    const emit = (node) => {
+      for (const m of node.mods) out.push(m);
+      if (mark && node === mark.node) mark.pos = out.length;
+      out.push(node.digit);
+      for (let i = 0; i < node.children.length; i++) {
+        const child = node.children[i];
+        if (i < node.children.length - 1) {
+          out.push("{");
+          emit(child);
+          out.push("}");
+        } else {
+          emit(child); // final child: plain path continuation
+        }
+      }
+    };
+    for (let i = 0; i < roots.length; i++) {
+      if (i < roots.length - 1) {
+        out.push("{");
+        emit(roots[i]);
+        out.push("}");
       } else {
-        // A bare instruction at this level changes the current polygon, so
-        // this group's body is not pure.
-        if (stack.length) stack[stack.length - 1].pure = false;
+        emit(roots[i]);
       }
     }
-    return null;
+    if (tail) for (const t of tail) out.push(t);
+    return out;
   }
 
   // ---- Pointer handling --------------------------------------------
@@ -3035,8 +3033,16 @@ globalThis.TDAI = {
   }
 
   // ---- Branch commit -----------------------------------------------
-  // Build the code text for a branch off "originPoly" choosing edge and
-  // sides, then splice it in after the origin's sibling branches.
+  // Build the code for a new polygon chunk grown from "originPoly" (edge
+  // and side count chosen by the drag), graft it onto the polygon tree, and
+  // re-serialize the code. Growing is height-neutral where possible:
+  //  - If the origin node is a leaf, the new node becomes its only child,
+  //    which canonical serialization chains on WITHOUT braces — the leaf
+  //    simply extends, no new branch is formed.
+  //  - If the origin already has children, the new node is appended after
+  //    the last child; serialization renders it as a sibling "{ ... }"
+  //    branch at the origin's own depth, executed last among the origin's
+  //    children. No existing subtree gains nesting.
   function commitBranch(d) {
     const k = d.originToken;
     if (k === null || k === undefined) { renderCanvas(); return; }
@@ -3048,6 +3054,11 @@ globalThis.TDAI = {
     const originDir = after.direction;    // active edge right after creation
     const originN = after.n;              // sides of the origin polygon
     if (!(originN >= 2)) { renderCanvas(); return; }
+
+    // Find the origin's node in the polygon forest.
+    const forest = parseForest(tokens);
+    const originNode = forest.nodeByDigit.get(k);
+    if (!originNode) { renderCanvas(); return; }
 
     // Desired absolute edge index on the origin polygon (as displayed).
     const targetEdge = ((d.edge % originN) + originN) % originN;
@@ -3062,13 +3073,15 @@ globalThis.TDAI = {
     // Side count -> instruction digit: "2".."9" for 2..9 sides, "0" for 10
     // (decagon) and "1" for 11 (hendecagon) — each a single character.
     const digit = d.sides < 10 ? String(d.sides) : String(d.sides - 10);
-    const program = turns + digit;
 
-    // Splice the branch in as the origin's last child (wrapping its
-    // existing continuation if needed); it returns the caret position.
-    cursor = insertBranch(k, program);
-    // Tidy up any redundant brace nesting the insertion introduced.
-    cursor = simplifyBranches(cursor);
+    // Graft the new node after the origin's last child and re-serialize
+    // canonically; the tree decides braced-vs-bare, and the caret is found
+    // by the serialization mark.
+    const childNode = { mods: turns.split(""), digit, children: [], digitToken: -1 };
+    originNode.children.push(childNode);
+    const mark = { node: childNode, pos: -1 };
+    tokens = serialize(forest.roots, forest.tail, mark);
+    cursor = mark.pos >= 0 ? mark.pos + 1 : tokens.length;
     refresh();
     scrollCaretIntoView();
   }
