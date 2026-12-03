@@ -46,6 +46,8 @@ export const TDAI_EXPORTS = [
   "TD_COLOURS",
   "TD_COLOUR_COUNT",
   "COLOUR_BY_INSTRUCTION",
+  "COLOUR_STEP_UP",
+  "COLOUR_STEP_DOWN",
   "wrapIndex",
   "RegularPolygon",
   "UNATTACHED_ID",

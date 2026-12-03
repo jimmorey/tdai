@@ -14,6 +14,8 @@ export {
   TD_COLOURS,
   TD_COLOUR_COUNT,
   COLOUR_BY_INSTRUCTION,
+  COLOUR_STEP_UP,
+  COLOUR_STEP_DOWN,
   wrapIndex,
 } from "./colours.js";
 export type { Colour } from "./colours.js";

@@ -102,15 +102,22 @@ const page = (script: string) => `<!DOCTYPE html>
   }
   /* Groups are at most five buttons wide and every row is centred, so a
      short row (e.g. the two turns) sits in the middle. */
-  .tb-row { display: grid; grid-auto-flow: column; grid-auto-columns: 30px; gap: 3px; justify-content: center; }
+  .tb-row { display: grid; grid-auto-flow: column; grid-auto-columns: 34px; gap: 3px; justify-content: center; }
+  /* Square buttons; the icon (the "foreground") grows as the background
+     highlight comes in, so hover/press read as one motion. */
   .tb {
-    width: 30px; height: 34px; padding: 0; border: 1px solid #e2e5ea; border-radius: 7px;
+    width: 34px; height: 34px; padding: 0; border: 1px solid #e2e5ea; border-radius: 7px;
     background: #fff; cursor: pointer; display: grid; place-items: center;
     transition: transform .05s, background .12s, border-color .12s;
   }
+  .tb svg {
+    width: 28px; height: 28px; display: block; pointer-events: none;
+    transition: transform .12s ease-out;
+  }
   .tb:hover { background: #f1f5f9; border-color: #cbd5e1; }
-  .tb:active { transform: scale(.92); background: #e2e8f0; }
-  .tb svg { width: 28px; height: 28px; display: block; pointer-events: none; }
+  .tb:hover svg { transform: scale(1.14); }
+  .tb:active { background: #e2e8f0; border-color: #c7d2de; }
+  .tb:active svg { transform: scale(1.24); }
   .tb svg text { font-family: var(--tt-font, system-ui, sans-serif); }
   .tb-trail .tb-surf { fill: #10b981; }
   .tb-trail .tb-hatchmark { display: none; }
@@ -209,7 +216,10 @@ ${script}
  */
 export const PAGE_CONSTANTS = `  const DIGITS = "0123456789";
   const TURNS = "><.,";
-  const SINGLE = new Set([...DIGITS, ...COLOUR_CHARS, ...TURNS, "t", "{", "}"]);
+  // '"' and "'" are the two colour steps; they must be editable tokens too.
+  // Built with fromCharCode so the quotes need no escaping in this template.
+  const STEPS = String.fromCharCode(34, 39);
+  const SINGLE = new Set([...DIGITS, ...COLOUR_CHARS, ...TURNS, ...STEPS, "t", "{", "}"]);
 `;
 
 export function pageScript(): string {
@@ -296,11 +306,14 @@ const pageBodyRest = `
       id: p.id,
     });
 
-    const persist = (poly, srcIndex) => {
+    // carrySrc: the polygon is the stored one (a colour / trail change), so
+    // the stored copy belongs to the SAME growth step (node) as before.
+    // Without it (a fresh grow) the token's own index is the source.
+    const persist = (poly, srcIndex, carrySrc) => {
       if (poly.spec.n === 2) return poly;
       for (const victim of set.findOverlapping(poly.spec)) set.remove(victim.id);
       const stored = set.addPolygon(poly);
-      srcOf.set(stored.id, srcIndex);
+      srcOf.set(stored.id, carrySrc && srcOf.has(poly.id) ? srcOf.get(poly.id) : srcIndex);
       return stored;
     };
 
@@ -332,12 +345,12 @@ const pageBodyRest = `
       const ci = COLOUR[ch];
       if (ci !== undefined) {
         cur.changeColour(ci);
-        if (cur.leaveTrail) cur = persist(cur, i);
+        if (cur.leaveTrail) cur = persist(cur, i, true);
         continue;
       }
       if (ch === '"' || ch === "'") {
         cur.changeColour(ch === '"' ? T.COLOUR_STEP_UP[cur.colour] : T.COLOUR_STEP_DOWN[cur.colour]);
-        if (cur.leaveTrail) cur = persist(cur, i);
+        if (cur.leaveTrail) cur = persist(cur, i, true);
         continue;
       }
       const ns = SIDES[ch];
@@ -348,7 +361,7 @@ const pageBodyRest = `
       const grown = new T.RegularPolygon(T.UNATTACHED_ID, spec, cur.geometry, {
         colour: cur.colour, leaveTrail: cur.leaveTrail,
       });
-      if (grown.leaveTrail) cur = persist(grown, i);
+      if (grown.leaveTrail) cur = persist(grown, i, false);
       else cur = grown;
     }
     if (stack.length) throw new T.TileDriveError("unmatched '{'");
@@ -1182,10 +1195,6 @@ const pageBodyRest = `
     return String(ch).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
   function svgWrap(inner) { return '<svg viewBox="0 0 28 28">' + inner + "</svg>"; }
-  function miniKey(ch) {
-    return '<text x="14" y="25.8" font-size="7.5" font-weight="700" fill="#94a3b8" ' +
-           'text-anchor="middle">' + esc(ch) + "</text>";
-  }
   function ngonPoints(n, cx, cy, r) {
     const pts = [];
     for (let i = 0; i < n; i++) {
@@ -1195,9 +1204,11 @@ const pageBodyRest = `
     return pts.join(" ");
   }
   function polyIcon(n, ch) {
+    // The 2-gon (a line) is drawn as a plain red line; every true polygon
+    // as its outlined shape.
     const shape = n === 2
-      ? '<path d="M4.6 12 Q14 3.5 23.4 12 Q14 20.5 4.6 12 Z" fill="rgba(225,29,72,0.10)" ' +
-        'stroke="var(--accent)" stroke-width="1.7"/>'
+      ? '<line x1="4.6" y1="12" x2="23.4" y2="12" stroke="var(--accent)" ' +
+        'stroke-width="2.4" stroke-linecap="round"/>'
       : '<polygon points="' + ngonPoints(n, 14, 12, 9.6) + '" fill="rgba(225,29,72,0.10)" ' +
         'stroke="var(--accent)" stroke-width="1.7" stroke-linejoin="round"/>';
     // "0" grows a decagon and "1" a hendecagon: show the grey "1" in front
@@ -1206,6 +1217,8 @@ const pageBodyRest = `
       ? '<text x="11.6" y="15.4" font-size="8.4" font-weight="800" fill="#9ca3af" ' +
         'text-anchor="middle">1</text>'
       : "";
+    // The digit label sits centred in the shape; the red line behind it is
+    // thin enough to read the "2" cleanly.
     return svgWrap(shape + label +
       '<text x="' + (n >= 10 ? 16.4 : 14) + '" y="15.4" font-size="8.4" font-weight="800" fill="#374151" ' +
       'text-anchor="middle">' + esc(ch) + "</text>");
@@ -1219,13 +1232,15 @@ const pageBodyRest = `
   }
   function turnIcon(ch) {
     // Combined-caption button: shows both shortcut characters (">." or "<,")
-    // and dispatches the first one — each pair shares one function.
+    // in the middle of the rotation ring and dispatches the first one —
+    // each pair shares one function.
     const cw = ch.charAt(0) === ">";
     const head = cw ? "rotate(0 14 12)" : "rotate(180 14 12)";
-    return svgWrap('<circle cx="14" cy="12" r="7.2" fill="none" stroke="#7c3aed" stroke-width="2.2" ' +
-      'stroke-dasharray="13.6 4" stroke-dashoffset="3"/>' +
-      '<g transform="' + head + '"><path d="M18.2 3.4 l4.4 3 -4.4 3.2 z" fill="#7c3aed"/></g>' +
-      miniKey(ch));
+    return svgWrap('<circle cx="14" cy="12" r="10.4" fill="none" stroke="#7c3aed" stroke-width="1.9" ' +
+      'stroke-dasharray="16 4" stroke-dashoffset="3"/>' +
+      '<g transform="' + head + '"><path d="M20.6 4.2 l4 2.8 -4 3 z" fill="#7c3aed"/></g>' +
+      '<text x="14" y="16.1" font-size="12.5" font-weight="800" text-anchor="middle" fill="#7c3aed">' +
+      esc(ch) + "</text>");
   }
   function stepIcon(ch, rev) {
     const id = "tb-rainbow-" + (rainbowlId++);
@@ -1238,12 +1253,15 @@ const pageBodyRest = `
     const axis = rev
       ? 'x1="1" y1="0" x2="0" y2="1"'
       : 'x1="0" y1="1" x2="1" y2="0"';
+    // The caption is escaped for SVG, so show the apostrophe as a low
+    // comma-like mark: the shared shortcut character, kept visible.
+    const caption = ch === "'" ? "," : ch;
     return svgWrap('<defs><linearGradient id="' + id + '" ' + axis + ">" +
       stops + "</linearGradient></defs>" +
       '<circle cx="14" cy="12" r="9.4" fill="url(#' + id + ')" ' +
       'stroke="rgba(0,0,0,0.3)" stroke-width="1"/>' +
       '<text x="14" y="15.8" font-size="11" font-weight="800" text-anchor="middle" fill="#111827" ' +
-      'stroke="rgba(255,255,255,0.85)" stroke-width="2.2" paint-order="stroke">' + esc(ch) + "</text>");
+      'stroke="rgba(255,255,255,0.85)" stroke-width="2.2" paint-order="stroke">' + esc(caption) + "</text>");
   }
   function braceIcon(ch) {
     return svgWrap('<text x="14" y="18.6" font-size="17" font-weight="800" text-anchor="middle" ' +
@@ -1256,7 +1274,7 @@ const pageBodyRest = `
       '<circle class="tb-surf" cx="14" cy="12" r="9.2" stroke="rgba(0,0,0,0.3)" stroke-width="1"/>' +
       '<circle class="tb-hatchmark" cx="14" cy="12" r="9.2" fill="url(#tb-hatch)"/>' +
       '<text class="tb-tglyph" x="14" y="15.7" font-size="10.5" font-weight="800" ' +
-      'text-anchor="middle">t</text>' + miniKey("t"));
+      'text-anchor="middle">t</text>');
   }
 
   function toolButton(spec) {
@@ -1305,10 +1323,10 @@ const pageBodyRest = `
     toolbarEl.appendChild(toolGroup("polygons", polys));
 
     const turns = [
-      { key: ">", title: "turn the active edge clockwise — key " + JSON.stringify(">") + " or " + JSON.stringify("."),
-        icon: turnIcon(">.") },
       { key: "<", title: "turn the active edge counter-clockwise — key " + JSON.stringify("<") + " or " + JSON.stringify(","),
         icon: turnIcon("<,") },
+      { key: ">", title: "turn the active edge clockwise — key " + JSON.stringify(">") + " or " + JSON.stringify("."),
+        icon: turnIcon(">.") },
     ];
     toolbarEl.appendChild(toolGroup("turns", turns));
 
@@ -1556,16 +1574,21 @@ const pageBodyRest = `
       if (cursor < tokens.length) { tokens.splice(cursor, 1); refresh(); scrollCaretIntoView(); }
       return;
     }
-    if (k.length !== 1) return;
-    if (k === " " || k === "\\t" || k === "\\n" || k === "\\r") { e.preventDefault(); return; }
+    // Fall back to the physical quote key before the single-character guard:
+    // some layouts/IMEs report a multi-character (or "Unidentified") key.
+    let tok = k;
+    if (e.code === "Quote") tok = e.shiftKey ? '"' : "'";
+    if (tok.length !== 1) return;
+    if (tok === " " || tok === "\\t" || tok === "\\n" || tok === "\\r") { e.preventDefault(); return; }
     // "c" clears the code (the same as the clear button).
-    if (k === "c" || k === "C") {
+    if (tok === "c" || tok === "C") {
       if (!e.repeat) { e.preventDefault(); clearCode(); scrollCaretIntoView(); }
       return;
     }
-    if (!SINGLE.has(k) || e.repeat) { e.preventDefault(); return; }
+    if (!SINGLE.has(tok)) return;
     e.preventDefault();
-    insertToken(k);
+    if (e.repeat) return;
+    insertToken(tok);
     scrollCaretIntoView();
   });
 
@@ -1573,8 +1596,13 @@ const pageBodyRest = `
   // refresh() then cleans up a pair the paste started from, unless the
   // caret is between its brackets).
   function pastedTokens(text) {
+    // Smart quotes and apostrophes pasted from a word processor stand for
+    // the two colour-step keys. "," and "." are the unshifted turns, which
+    // the page already executes; a stray "}" is dropped (both brackets are
+    // inserted together with "{").
+    const norm = text.replace(/[\\u2018\\u2019\\u02BC]/g, "'").replace(/[\\u201C\\u201D\\u2033]/g, '"');
     let ok = "";
-    for (const ch of text) if (SINGLE.has(ch) && ch !== "}") ok += ch;
+    for (const ch of norm) if (SINGLE.has(ch) && ch !== "}") ok += ch;
     return ok;
   }
   window.addEventListener("paste", (e) => {

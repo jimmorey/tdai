@@ -155,6 +155,12 @@ function mountPage(): Page {
     get key() {
       return this.init.key;
     }
+    get code() {
+      return this.init.code;
+    }
+    get shiftKey() {
+      return this.init.shiftKey;
+    }
     preventDefault() {}
   };
   g.TDAI = {};
@@ -294,6 +300,81 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.equal(titles.length, 10 + 2 + 10 + 4);
   });
 
+  it("the turn buttons put both shortcut keys in the middle of the ring", () => {
+    const p = mountPage();
+    const turn = p.toolbar.children[1].children.slice(1).flatMap((r) => r.children);
+    const texts = (b: StubEl) =>
+      [...b.innerHTML.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+    // Left-to-right: "<" (counter-clockwise), then ">" (clockwise). The
+    // caption text is SVG-escaped, so "<" and ">" read as entities.
+    assert.deepEqual(texts(turn[0]), ["&lt;,"]);
+    assert.deepEqual(texts(turn[1]), ["&gt;."]);
+    for (const b of turn) {
+      // The caption sits in the middle of the ring (centre x = 14) and no
+      // bottom mini-key remains.
+      assert.match(b.innerHTML, /<text x="14" y="16\.1"[^>]*text-anchor="middle"/);
+      assert.equal(texts(b).length, 1, "one caption, no separate bottom key");
+    }
+  });
+
+  it("the trail button has no bottom \"t\" sub-label", () => {
+    const p = mountPage();
+    const trail = walk(p.toolbar).find((b) => b.title?.startsWith("toggle the trail"));
+    assert.ok(trail, "palette has the trail button");
+    const texts = [...trail.innerHTML.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+    assert.deepEqual(texts, ["t"]);
+    // The one "t" is the glyph on the swatch, centred above the bottom band.
+    assert.match(trail.innerHTML, /class="tb-tglyph"[^>]*>t</);
+  });
+
+  it("buttons are square and the icon grows with the background highlight", () => {
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    assert.match(html, /\.tb \{[^}]*width: 34px; height: 34px;/);
+    assert.match(html, /\.tb:hover svg \{ transform: scale\(1\.14\); \}/);
+    assert.match(html, /\.tb:active svg \{ transform: scale\(1\.24\); \}/);
+  });
+
+  it("the ' and \" palette buttons and keys insert the colour steps", () => {
+    const p = mountPage();
+    const buttons = walk(p.toolbar);
+    const stepDown = buttons.find((b) => b.title?.startsWith("step the colour back"));
+    const stepUp = buttons.find((b) => b.title?.startsWith("step the colour forward"));
+    assert.ok(stepDown && stepUp, "palette has both colour-step buttons");
+    stepDown.dispatchEvent({ type: "click" });
+    stepUp.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "'\"", "the buttons insert into the code");
+
+    p.key("c");
+    p.key("'");
+    p.key('"');
+    assert.equal(code(p), "'\"", "the keys insert too");
+    assert.equal(p.error(), null);
+  });
+
+  it("the quote key still steps the colour when its key name is missing", () => {
+    // Some layouts/IMEs report no usable key for the physical quote key;
+    // the handler falls back to the physical code + shift state.
+    const p = mountPage();
+    p.win.dispatchEvent({ type: "keydown", key: "Dead", code: "Quote", shiftKey: true, preventDefault() {} });
+    p.win.dispatchEvent({ type: "keydown", key: "Dead", code: "Quote", shiftKey: false, preventDefault() {} });
+    assert.equal(code(p), '"\'');
+
+    // An unused key is not swallowed.
+    let blocked = false;
+    p.win.dispatchEvent({ type: "keydown", key: "q", code: "KeyQ", preventDefault() { blocked = true; } });
+    assert.equal(blocked, false, "unused keys are left to the browser");
+  });
+
+  it("the 2-gon button is a plain red line", () => {
+    const p = mountPage();
+    const buttons = p.toolbar.children.flatMap((g) => g.children).flatMap((row) => row.children);
+    const line = buttons.find((b) => b.title.startsWith("digon"));
+    assert.ok(line, "palette has the 2-gon button");
+    assert.match(line.innerHTML, /<line [^>]*stroke="var\(--accent\)"/);
+    assert.ok(!line.innerHTML.includes("<path"), "no curved outline");
+    assert.ok(!line.innerHTML.includes("<polygon"), "not drawn as a polygon");
+  });
+
   it("the 10- and 11-sided buttons show a grey leading \"1\"", () => {
     const p = mountPage();
     const buttons = p.toolbar.children.flatMap((g) => g.children).flatMap((row) => row.children);
@@ -325,6 +406,32 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     btn.dispatchEvent({ type: "click" });
     assert.equal(code(p), "4{3}");
     assert.equal(p.pending(), null);
+  });
+
+  it("a drag on a chain of colour-stepped polygons commits a branch", () => {
+    // Regression: a colour / trail token persists the current polygon, and
+    // the old source tracking attributed that copy to the "'" (or colour
+    // key) instead of the digit that grew it. A click then resolved to a
+    // token that is not a tree node, so the drag was silently dropped.
+    const p = mountPage();
+    for (const ch of "5'5'5'5'5'") p.key(ch);
+    assert.equal(code(p), "5'5'5'5'5'");
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    // The first pentagon spans the seed line; its centre is ~0.688 units
+    // above the origin (the seed line is framed in the view).
+    const px = scaleOf(p);
+    const sy = cy - 0.688 * px;
+    p.pointer("pointermove", cx, sy + 6);
+    p.pointer("pointerdown", cx, sy + 6);
+    p.pointer("pointermove", cx, sy - 0.4 * px);
+    p.pointer("pointermove", cx, sy - 0.7 * px);
+    p.pointer("pointerup", cx, sy - 0.7 * px);
+    assert.equal(p.error(), null);
+    const out = code(p);
+    assert.notEqual(out, "5'5'5'5'5'", "the drag added code: " + out);
+    assert.ok(out.length > "5'5'5'5'5'".length, "a branch was appended: " + out);
+    assert.ok(/^5\{/.test(out), "the branch grows from the clicked pentagon: " + out);
   });
 
   it("an empty {} is kept while the caret is between the brackets", () => {
