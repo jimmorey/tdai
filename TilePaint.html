@@ -15,18 +15,43 @@
   }
   /* ---- canvas side ---- */
   #left { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
-  #help {
-    padding: 6px 14px; font-size: 12px; color: var(--muted);
-    background: #fafafa; border-bottom: 1px solid #e5e7eb; line-height: 1.7;
-  }
-  #help code { background: #eef0f3; padding: 1px 5px; border-radius: 3px; color: #374151; }
-  #help b { color: var(--accent); }
   #stage { position: relative; flex: 1; overflow: hidden; }
   #canvas { position: absolute; inset: 0; display: block; background: #fff; cursor: crosshair; }
   #empty-note {
-    position: absolute; top: 12px; left: 14px; color: #9ca3af; font-size: 13px;
-    pointer-events: none; transition: opacity .3s;
+    position: absolute; bottom: 12px; left: 14px; color: #9ca3af; font-size: 13px;
+    pointer-events: none; transition: opacity .3s; z-index: 5;
   }
+  /* Floating instruction palette over the canvas (replaces the old help bar). */
+  #toolbar {
+    position: absolute; top: 10px; right: 12px; z-index: 6;
+    display: flex; flex-direction: column; gap: 7px;
+    padding: 8px 9px 9px; border: 1px solid #e5e7eb; border-radius: 12px;
+    background: rgba(255,255,255,0.88); backdrop-filter: blur(3px);
+    box-shadow: 0 2px 12px rgba(17,24,39,0.12); user-select: none;
+    max-height: calc(100% - 28px); overflow-y: auto;
+  }
+  .tb-group { display: flex; flex-direction: column; gap: 3px; align-items: center; }
+  .tb-label {
+    font-size: 8.5px; letter-spacing: .14em; text-transform: uppercase;
+    color: #9ca3af; align-self: flex-start; padding-left: 2px;
+  }
+  .tb-row { display: grid; grid-template-columns: repeat(6, 30px); gap: 3px; }
+  .tb-row.tb-wide { grid-template-columns: repeat(5, 30px); }
+  .tb {
+    width: 30px; height: 34px; padding: 0; border: 1px solid #e2e5ea; border-radius: 7px;
+    background: #fff; cursor: pointer; display: grid; place-items: center;
+    transition: transform .05s, background .12s, border-color .12s;
+  }
+  .tb:hover { background: #f1f5f9; border-color: #cbd5e1; }
+  .tb:active { transform: scale(.92); background: #e2e8f0; }
+  .tb svg { width: 28px; height: 28px; display: block; pointer-events: none; }
+  .tb svg text { font-family: var(--tt-font, system-ui, sans-serif); }
+  .tb-trail .tb-surf { fill: #10b981; }
+  .tb-trail .tb-hatchmark { display: none; }
+  .tb-trail .tb-tglyph { fill: #ffffff; }
+  .tb-trail.is-off .tb-surf { fill: #ffffff; }
+  .tb-trail.is-off .tb-hatchmark { display: block; opacity: .45; }
+  .tb-trail.is-off .tb-tglyph { fill: #374151; }
   #status {
     padding: 4px 14px; font-size: 12px; color: #374151; background: #fff;
     border-top: 1px solid #e5e7eb; min-height: 16px; font-family: ui-monospace, monospace;
@@ -78,15 +103,9 @@
 </head>
 <body>
 <div id="left">
-  <div id="help">
-    <b>type</b> <code>0-9</code> polygon · <code>r o y g l b p i a k</code> colour ·
-    <code>' "</code> step colour · <code>t</code> trail · <code>&gt; &lt; . ,</code> turn ·
-    <code>{ }</code> branch &nbsp;|&nbsp;
-    <b>click</b> a tile to jump the caret &nbsp;|&nbsp;
-    <b>drag</b> a tile to paint a branch (nearest edge &rarr; side, distance &rarr; sides)
-  </div>
   <div id="stage">
     <canvas id="canvas"></canvas>
+    <div id="toolbar"></div>
     <div id="empty-note">click a tile to jump to its code · drag a tile to paint a branch</div>
   </div>
   <div id="status"></div>
@@ -2300,7 +2319,7 @@ globalThis.TDAI = {
   const emptyNote = document.getElementById("empty-note");
   const readout = document.getElementById("readout");
   document.getElementById("clearbtn").addEventListener("click", () => {
-    tokens.length = 0; cursor = 0; rerender();
+    tokens.length = 0; cursor = 0; refresh();
   });
 
   // ---- Model -------------------------------------------------------
@@ -2773,6 +2792,7 @@ globalThis.TDAI = {
     readout.textContent = drag
       ? "painting: " + drag.sides + " sides, edge " + drag.edge
       : "";
+    updateToolbar();
   }
 
   // ---- Editing -----------------------------------------------------
@@ -2960,6 +2980,183 @@ globalThis.TDAI = {
     return out;
   }
 
+  // ---- Instruction toolbar ------------------------------------------
+  // Graphical buttons for every single-letter instruction, floating over
+  // the canvas top-right. Polygon buttons are drawn as the polygon they
+  // grow, colour buttons are tinted with their colour, the trail toggle
+  // mirrors the canvas hatching for its live state, and the two colour
+  // steps carry a rainbow. A press dispatches the matching keystroke, so
+  // behaviour is exactly like typing the instruction. Every button shows
+  // its keyboard shortcut.
+  const toolbarEl = document.getElementById("toolbar");
+
+  const COLOUR_NAMES = { r: "red", o: "orange", y: "yellow", g: "green", l: "olive",
+    b: "blue", p: "purple", i: "pink", a: "light grey", k: "dark grey" };
+  const POLY_NAMES = { 2: "digon", 3: "triangle", 4: "square", 5: "pentagon",
+    6: "hexagon", 7: "heptagon", 8: "octagon", 9: "nonagon", 10: "decagon", 11: "hendecagon" };
+  let rainbowlId = 0;
+  const DQ = String.fromCharCode(34);   // "
+  const SQ = String.fromCharCode(39);   // '
+
+  function esc(ch) {
+    return String(ch).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function svgWrap(inner) { return '<svg viewBox="0 0 28 28">' + inner + "</svg>"; }
+  function miniKey(ch) {
+    return '<text x="14" y="25.8" font-size="7.5" font-weight="700" fill="#94a3b8" ' +
+           'text-anchor="middle">' + esc(ch) + "</text>";
+  }
+  function ngonPoints(n, cx, cy, r) {
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const a = (2 * Math.PI * i) / n - Math.PI / 2;
+      pts.push((cx + r * Math.cos(a)).toFixed(2) + "," + (cy + r * Math.sin(a)).toFixed(2));
+    }
+    return pts.join(" ");
+  }
+  function polyIcon(n, ch) {
+    const shape = n === 2
+      ? '<path d="M4.6 12 Q14 3.5 23.4 12 Q14 20.5 4.6 12 Z" fill="rgba(225,29,72,0.10)" ' +
+        'stroke="var(--accent)" stroke-width="1.7"/>'
+      : '<polygon points="' + ngonPoints(n, 14, 12, 9.6) + '" fill="rgba(225,29,72,0.10)" ' +
+        'stroke="var(--accent)" stroke-width="1.7" stroke-linejoin="round"/>';
+    return svgWrap(shape +
+      '<text x="14" y="15.4" font-size="8.4" font-weight="800" fill="#374151" ' +
+      'text-anchor="middle">' + esc(ch) + "</text>");
+  }
+  function colourIcon(ch, idx) {
+    const c = T.TD_COLOURS[idx];
+    return svgWrap('<circle cx="14" cy="12" r="9.6" fill="rgb(' + c.r + "," + c.g + "," + c.b + ')" ' +
+      'stroke="rgba(0,0,0,0.35)" stroke-width="1"/>' +
+      '<text x="14" y="15.6" font-size="10.5" font-weight="800" text-anchor="middle" fill="#fff" ' +
+      'stroke="rgba(0,0,0,0.45)" stroke-width="2.4" paint-order="stroke">' + esc(ch) + "</text>");
+  }
+  function turnIcon(ch) {
+    // Combined-caption button: shows both shortcut characters (">." or "<,")
+    // and dispatches the first one — each pair shares one function.
+    const cw = ch.charAt(0) === ">";
+    const head = cw ? "rotate(0 14 12)" : "rotate(180 14 12)";
+    return svgWrap('<circle cx="14" cy="12" r="7.2" fill="none" stroke="#7c3aed" stroke-width="2.2" ' +
+      'stroke-dasharray="13.6 4" stroke-dashoffset="3"/>' +
+      '<g transform="' + head + '"><path d="M18.2 3.4 l4.4 3 -4.4 3.2 z" fill="#7c3aed"/></g>' +
+      miniKey(ch));
+  }
+  function stepIcon(ch, rev) {
+    const id = "tb-rainbow-" + (rainbowlId++);
+    let stops = "";
+    for (let i = 0; i <= 10; i++) {
+      stops += '<stop offset="' + (i * 10) + '%" stop-color="hsl(' + (i * 36) + ',95%,55%)"/>';
+    }
+    // 'rev' mirrors the gradient so ' steps the colour back through a
+    // rainbow running opposite to ".
+    const axis = rev
+      ? 'x1="1" y1="0" x2="0" y2="1"'
+      : 'x1="0" y1="1" x2="1" y2="0"';
+    return svgWrap('<defs><linearGradient id="' + id + '" ' + axis + ">" +
+      stops + "</linearGradient></defs>" +
+      '<circle cx="14" cy="12" r="9.4" fill="url(#' + id + ')" ' +
+      'stroke="rgba(0,0,0,0.3)" stroke-width="1"/>' +
+      '<text x="14" y="15.8" font-size="11" font-weight="800" text-anchor="middle" fill="#111827" ' +
+      'stroke="rgba(255,255,255,0.85)" stroke-width="2.2" paint-order="stroke">' + esc(ch) + "</text>");
+  }
+  function braceIcon(ch) {
+    return svgWrap('<text x="14" y="18.6" font-size="17" font-weight="800" text-anchor="middle" ' +
+      'fill="#059669">' + esc(ch) + "</text>");
+  }
+  function trailIcon() {
+    return svgWrap('<defs><pattern id="tb-hatch" width="4" height="4" patternUnits="userSpaceOnUse" ' +
+      'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="rgba(0,0,0,0.4)" ' +
+      'stroke-width="1.3"/></pattern></defs>' +
+      '<circle class="tb-surf" cx="14" cy="12" r="9.2" stroke="rgba(0,0,0,0.3)" stroke-width="1"/>' +
+      '<circle class="tb-hatchmark" cx="14" cy="12" r="9.2" fill="url(#tb-hatch)"/>' +
+      '<text class="tb-tglyph" x="14" y="15.7" font-size="10.5" font-weight="800" ' +
+      'text-anchor="middle">t</text>' + miniKey("t"));
+  }
+
+  function toolButton(spec) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tb" + (spec.cls ? " " + spec.cls : "");
+    if (spec.title) b.title = spec.title;
+    b.innerHTML = spec.icon;
+    b.addEventListener("click", () => {
+      // Fire the real keystroke path: same handler, same insertToken flow.
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: spec.key, bubbles: true, cancelable: true }));
+      b.blur();
+    });
+    spec.el = b;
+    return b;
+  }
+  function toolGroup(label, specs) {
+    const g = document.createElement("div");
+    g.className = "tb-group";
+    const l = document.createElement("div");
+    l.className = "tb-label";
+    l.textContent = label;
+    g.appendChild(l);
+    const row = document.createElement("div");
+    row.className = "tb-row";
+    for (const s of specs) row.appendChild(toolButton(s));
+    g.appendChild(row);
+    return g;
+  }
+
+  let trailButton = null;
+  function buildToolbar() {
+    toolbarEl.innerHTML = "";
+    const polys = [];
+    for (const ch of ["2", "3", "4", "5", "6", "7", "8", "9", "0", "1"]) {
+      const n = SIDES[ch];
+      polys.push({
+        key: ch,
+        title: POLY_NAMES[n] + " (" + n + " sides) grown across the active edge — key " + JSON.stringify(ch),
+        icon: polyIcon(n, ch),
+      });
+    }
+    toolbarEl.appendChild(toolGroup("polygons", polys));
+
+    const cols = [];
+    for (const ch of COLOUR_CHARS) {
+      cols.push({
+        key: ch,
+        title: COLOUR_NAMES[ch] + " — set the current colour; key " + JSON.stringify(ch),
+        icon: colourIcon(ch, COLOUR[ch]),
+      });
+    }
+    toolbarEl.appendChild(toolGroup("colours", cols));
+
+    const trailSpec = { key: "t", cls: "tb-trail", icon: trailIcon(),
+      title: "toggle the trail of the current polygon — key " + JSON.stringify("t") };
+    const cmds = [
+      trailSpec,
+      { key: '"', title: "step the colour forward through the rainbow — key " + JSON.stringify('"'),
+        icon: stepIcon(DQ, false) },
+      { key: "'", title: "step the colour back through the rainbow — key " + JSON.stringify("'"),
+        icon: stepIcon(SQ, true) },
+      { key: ">", title: "turn the active edge clockwise — key " + JSON.stringify(">") + " or " + JSON.stringify("."),
+        icon: turnIcon(">.") },
+      { key: "<", title: "turn the active edge counter-clockwise — key " + JSON.stringify("<") + " or " + JSON.stringify(","),
+        icon: turnIcon("<,") },
+      { key: "{", title: "save the current polygon — open a branch; key " + JSON.stringify("{"), icon: braceIcon("{") },
+      { key: "}", title: "restore the saved polygon — close a branch; key " + JSON.stringify("}"), icon: braceIcon("}") },
+    ];
+    toolbarEl.appendChild(toolGroup("commands", cmds));
+    trailButton = trailSpec.el;
+    updateToolbar();
+  }
+
+  // The trail button mirrors the LIVE caret polygon: solid when it leaves a
+  // trail, hatched when it does not (same encoding as the canvas highlight).
+  function updateToolbar() {
+    if (!trailButton) return;
+    let on = true;
+    if (model && !model.error && model.tokenStates) {
+      const st = model.tokenStates[Math.min(cursor, model.tokenStates.length - 1)];
+      if (st && st.poly) on = !!st.poly.leaveTrail;
+    }
+    trailButton.classList.toggle("is-off", !on);
+  }
+
   // ---- Pointer handling --------------------------------------------
   function localPoint(ev) {
     const r = canvas.getBoundingClientRect();
@@ -3141,6 +3338,7 @@ globalThis.TDAI = {
   }
 
   // ---- Init --------------------------------------------------------
+  buildToolbar();
   refresh();
   window.addEventListener("resize", () => { renderCanvas(); });
 })();
