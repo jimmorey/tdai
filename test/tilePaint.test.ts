@@ -1,0 +1,520 @@
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+
+import { bundle } from "./bundle.js";
+import { pageScript } from "./buildTilePaint.js";
+
+// ---- Minimal DOM + canvas stubs ------------------------------------
+// TilePaint's page script is plain DOM code with no other dependencies,
+// so these stubs are all it needs to run under node and be driven with
+// synthetic keyboard and pointer events.
+
+type Listener = (ev: any) => void;
+
+class StubEl {
+  id: string;
+  className = "";
+  textContent = "";
+  title = "";
+  type = "";
+  style: Record<string, string> = {};
+  children: StubEl[] = [];
+  listeners = new Map<string, Listener[]>();
+  width = 0;
+  height = 0;
+  clientWidth = 1000;
+  clientHeight = 700;
+  value = "";
+  classList = {
+    _set: new Set<string>(),
+    add: (c: string) => void this.classList._set.add(c),
+    remove: (c: string) => void this.classList._set.delete(c),
+    toggle: (c: string, on?: boolean) => {
+      if (on === undefined ? !this.classList._set.has(c) : on) this.classList._set.add(c);
+      else this.classList._set.delete(c);
+    },
+    contains: (c: string) => this.classList._set.has(c),
+  };
+  constructor(id = "") {
+    this.id = id;
+  }
+  html = "";
+  get innerHTML(): string {
+    return this.html;
+  }
+  set innerHTML(v: string) {
+    this.html = v;
+    this.children = [];
+  }
+  appendChild(c: StubEl): StubEl {
+    this.children.push(c);
+    return c;
+  }
+  setAttribute(): void {}
+  focus(): void {}
+  blur(): void {}
+  addEventListener(type: string, fn: Listener): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(): void {}
+  dispatchEvent(ev: any): boolean {
+    for (const fn of this.listeners.get(ev.type) ?? []) fn(ev);
+    return true;
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight };
+  }
+  setPointerCapture(): void {}
+  getContext(): any {
+    const noop = () => {};
+    return {
+      setTransform: noop, beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop,
+      fill: noop, stroke: noop, fillRect: noop, arc: noop, clip: noop, save: noop,
+      restore: noop, setLineDash: noop,
+    };
+  }
+  querySelector(sel: string): StubEl | null {
+    if (sel === ".caret") {
+      const c = new StubEl();
+      (c as any).scrollIntoView = () => {};
+      return c;
+    }
+    return null;
+  }
+}
+
+/** Depth-first walk of the stubbed element tree. */
+function walk(el: StubEl): StubEl[] {
+  return [el, ...el.children.flatMap(walk)];
+}
+
+type Page = {
+  win: StubEl;
+  canvas: StubEl;
+  toolbar: StubEl;
+  clearBtn: StubEl;
+  tokens: () => string[];
+  cursor: () => number;
+  pending: () => unknown;
+  error: () => unknown;
+  /** Pixels per world unit in the current canvas view. */
+  scale: () => number;
+  /** The status line as the page last rendered it. */
+  status: () => string;
+  /** Re-run the page's own refresh (as the CLI would after an action). */
+  refresh: () => void;
+  /** Type a single key through the page's keydown handler. */
+  key: (k: string) => void;
+  pointer: (type: string, x: number, y: number) => void;
+};
+
+function mountPage(): Page {
+  const win = new StubEl("window");
+  const doc = new StubEl("document") as StubEl & {
+    getElementById(id: string): StubEl | null;
+    createElement(tag: string): StubEl;
+  };
+  const els = new Map<string, StubEl>();
+  for (const id of [
+    "canvas", "stage", "code", "codewrap", "status", "empty-note", "readout",
+    "clearbtn", "toolbar",
+  ]) {
+    els.set(id, new StubEl(id));
+  }
+  doc.getElementById = (id: string) => els.get(id) ?? null;
+  // Elements the page builds itself (the drag layer) are looked up by the
+  // id the page gave them, exactly like the real document.
+  const created = new Map<string, StubEl>();
+  doc.createElement = () => {
+    const el = new StubEl();
+    // innerHTML is only ever assigned for markup, never an id; capture the
+    // id when the page sets it.
+    let id = "";
+    Object.defineProperty(el, "id", {
+      get: () => id,
+      set: (v: string) => { id = v; created.set(v, el); els.set(v, el); },
+      configurable: true,
+    });
+    return el;
+  };
+  const g = globalThis as any;
+  g.window = win;
+  g.document = doc;
+  g.devicePixelRatio = 1;
+  // Palette buttons dispatch a real KeyboardEvent to run the key path.
+  g.KeyboardEvent = class {
+    type: string;
+    init: any;
+    constructor(type: string, init: any) {
+      this.type = type;
+      this.init = init;
+    }
+    get key() {
+      return this.init.key;
+    }
+    preventDefault() {}
+  };
+  g.TDAI = {};
+  // The page loads the bundle as a classic script, so its wrapper's
+  // globalThis assignment lands on the real global; mirror that here.
+  g.eval(bundle);
+  g.eval(pageScript());
+  const local = (x: number, y: number) => ({
+    clientX: x, clientY: y, pointerId: 1, preventDefault() {},
+  });
+  // The page takes pointer events on its overlay layer above the canvas, so
+  // pointer events are sent there (mirroring a real page).
+  const surface = () => els.get("drag-layer") ?? els.get("canvas")!;
+  return {
+    win,
+    canvas: els.get("canvas")!,
+    toolbar: els.get("toolbar")!,
+    clearBtn: els.get("clearbtn")!,
+    tokens: () => [...g.TilePaint.tokens],
+    cursor: () => g.TilePaint.cursor,
+    pending: () => g.TilePaint.pending,
+    error: () => g.TilePaint.error,
+    scale: () => g.TilePaint.scale,
+    status: () => els.get("status")!.textContent,
+    refresh: () => g.TilePaint.refresh(),
+    // A real KeyboardEvent leaves unset modifier/composition flags
+    // undefined (falsy); mirror that rather than passing `false`.
+    key: (k: string) => win.dispatchEvent({ type: "keydown", key: k, preventDefault() {} }),
+    // Like a browser: events hit the paint surface and then bubble to
+    // window (the page listens for pointerup on window as a backstop).
+    pointer: (type: string, x: number, y: number) => {
+      const ev = { type, ...local(x, y) };
+      surface().dispatchEvent(ev);
+      win.dispatchEvent(ev);
+    },
+  };
+}
+
+const code = (p: Page) => p.tokens().join("");
+
+// Pixels per world unit for the current canvas view.
+function scaleOf(p: Page): number {
+  const m = /scale ([\d.]+)/.exec(p.status());
+  return m ? Number(m[1]) : p.scale();
+}
+
+describe("TilePaint page: { inserts both brackets; empty {} only drops when the caret is outside", () => {
+  it("the clear button shows a dark c key and a grey rest", () => {
+    // The button's markup is in the page itself, so check the built page.
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    assert.match(html, /<button id="clearbtn"[^>]*><span class="key">c<\/span><span class="hint">lear<\/span><\/button>/);
+    assert.match(html, /#clearbtn \.key \{ color: #111827; font-weight: 700; \}/);
+    assert.match(html, /#clearbtn \.hint \{ color: #9ca3af; \}/);
+    assert.match(html, /<button id="clearbtn" title="clear the code — key c">/);
+  });
+
+  it("the clear button and the c key both empty the code", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("3");
+    assert.equal(code(p), "43");
+    p.key("c");
+    assert.equal(code(p), "", "the c key clears");
+    assert.equal(p.cursor(), 0);
+
+    p.key("5");
+    p.key("6");
+    assert.equal(code(p), "56");
+    p.clearBtn.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "", "the button clears");
+    assert.equal(p.cursor(), 0);
+
+    // Upper-case C does the same, and "c" is never a token.
+    p.key("7");
+    p.key("C");
+    assert.equal(code(p), "");
+    p.key("2");
+    p.key("4");
+    assert.ok(!code(p).includes("c"), "c is never inserted into the code");
+  });
+
+  it("has no } button in the palette", () => {
+    const p = mountPage();
+    const titles = walk(p.toolbar).map((b) => b.title).filter(Boolean);
+    assert.ok(titles.some((t) => t.includes("{ }")), "has the { button");
+    assert.ok(!titles.some((t) => /close a branch/.test(t)), "has no } button");
+  });
+
+  it("{ inserts both brackets and the caret waits between them", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    assert.deepEqual(p.tokens(), ["4", "{", "}"]);
+    assert.equal(p.cursor(), 2, "the caret sits between the brackets");
+    assert.deepEqual(p.pending(), { open: 1 });
+  });
+
+  it("a polygon typed inside the pair fills the branch", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    p.key("3");
+    assert.equal(code(p), "4{3}");
+    assert.equal(p.cursor(), 3, "the caret sits after the polygon it made");
+    assert.equal(p.pending(), null, "a filled pair is no longer pending");
+    // The caret is still inside the branch (before its "}"), so more
+    // growth lands inside it.
+    p.key("4");
+    assert.equal(code(p), "4{34}");
+  });
+
+  it("rows hold five buttons, and the turns sit in their own group under polygons", () => {
+    const p = mountPage();
+    const groups = p.toolbar.children;
+    const labels = groups.map((g) => g.children[0].textContent);
+    assert.deepEqual(labels, ["polygons", "turns", "colours", "commands"]);
+    for (const g of groups) {
+      const rows = g.children.slice(1);
+      assert.ok(rows.length >= 1, g.children[0].textContent + " has a row");
+      for (const row of rows) {
+        assert.ok(row.children.length <= 5, g.children[0].textContent + " row holds at most 5");
+      }
+    }
+    const all = groups.flatMap((g) => g.children.slice(1)).flatMap((r) => r.children);
+    const titles = all.map((b) => b.title);
+    // The polygons row is exactly 10 buttons over two 5-wide rows.
+    const polygons = groups[0].children.slice(1);
+    assert.deepEqual(polygons.map((r) => r.children.length), [5, 5]);
+    // The turn group has just the two turns.
+    const turn = groups[1].children.slice(1).flatMap((r) => r.children);
+    assert.equal(turn.length, 2);
+    assert.ok(turn.every((b) => /^turn the active edge/.test(b.title)));
+    // ... and they are no longer among the commands.
+    const commands = groups[3].children.slice(1).flatMap((r) => r.children);
+    assert.ok(!commands.some((b) => /^turn the active edge/.test(b.title)));
+    assert.equal(commands.length, 4);
+    assert.equal(titles.length, 10 + 2 + 10 + 4);
+  });
+
+  it("the 10- and 11-sided buttons show a grey leading \"1\"", () => {
+    const p = mountPage();
+    const buttons = p.toolbar.children.flatMap((g) => g.children).flatMap((row) => row.children);
+    const texts = (b: StubEl) =>
+      [...b.innerHTML.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+    const decagon = buttons.find((b) => b.title.startsWith("decagon"));
+    const hendecagon = buttons.find((b) => b.title.startsWith("hendecagon"));
+    assert.ok(decagon && hendecagon, "palette has the 10- and 11-sided buttons");
+    // "10" = grey "1" + the dark "0" shortcut; "11" = grey "1" + dark "1".
+    assert.deepEqual(texts(decagon), ["1", "0"]);
+    assert.deepEqual(texts(hendecagon), ["1", "1"]);
+    // The lead-in is drawn grey so only the shortcut key stands out.
+    assert.match(decagon.innerHTML, /fill="#9ca3af"[^>]*>1</);
+    assert.match(hendecagon.innerHTML, /fill="#9ca3af"[^>]*>1</);
+    // Every other polygon keeps a single label.
+    for (const n of [2, 3, 4, 5, 6, 7, 8, 9]) {
+      const b = buttons.find((x) => x.title.includes("(" + n + " sides)"));
+      assert.ok(b, "button for " + n + " sides");
+      assert.deepEqual(texts(b), [String(n)], n + "-sided button shows one glyph");
+    }
+  });
+
+  it("a palette polygon fills it too", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    const btn = walk(p.toolbar).find((b) => b.title?.startsWith("triangle"));
+    assert.ok(btn, "palette has the triangle button");
+    btn.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "4{3}");
+    assert.equal(p.pending(), null);
+  });
+
+  it("an empty {} is kept while the caret is between the brackets", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    // Start from the pair; a refresh (any action that re-runs the code)
+    // must not touch it while the caret is inside.
+    p.refresh();
+    assert.deepEqual(p.tokens(), ["4", "{", "}"], "refresh keeps a pair the caret is inside");
+    assert.deepEqual(p.pending(), { open: 1 });
+    // Leave it, then come back inside it: still kept.
+    p.key("ArrowRight");
+    assert.deepEqual(p.tokens(), ["4"]);
+    p.key("{");
+    assert.deepEqual(p.tokens(), ["4", "{", "}"]);
+    assert.equal(p.cursor(), 2);
+  });
+
+  it("an empty {} is dropped once the caret leaves it", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    p.key("ArrowRight");   // out past "}, and no polygon was grown
+    assert.deepEqual(p.tokens(), ["4"]);
+    assert.equal(p.cursor(), 1);
+    assert.equal(p.pending(), null);
+  });
+
+  it("Backspace inside the pair removes the whole pair", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    p.key("Backspace");
+    assert.deepEqual(p.tokens(), ["4"]);
+    assert.equal(p.cursor(), 1);
+  });
+
+  it("nesting: a second { inside the first", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    p.key("{");
+    assert.deepEqual(p.tokens(), ["4", "{", "{", "}", "}"]);
+    assert.equal(p.cursor(), 3);
+    p.key("3");
+    assert.equal(code(p), "4{{3}}");
+    assert.equal(p.cursor(), 4);
+  });
+
+  it("dragging a tile commits the painted polygon to the code", () => {
+    const p = mountPage();
+    p.key("4");
+    // The square surrounds the canvas centre; dragging up paints above it.
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    p.pointer("pointerdown", cx, cy - 60);
+    p.pointer("pointermove", cx, cy - 80);
+    p.pointer("pointermove", cx, cy - 100);
+    p.pointer("pointerup", cx, cy - 100);
+    assert.equal(p.error(), null);
+    assert.ok(p.tokens().length > 1, "the painted polygon was written to the code");
+    assert.ok(p.tokens().slice(1).some((c) => "0123456789".includes(c)), "a growth instruction was added");
+  });
+
+  it("a drag from empty space near the foot of the stage commits code", () => {
+    // Regression: the canvas is absolutely positioned in the stage, so with
+    // the old status bar gone it could overrun the stage and the code panel
+    // caught presses in the bottom band — drags there painted nothing. The
+    // overlay layer above the canvas keeps every point paintable.
+    const p = mountPage();
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    // Start well below the centre: the old band where the canvas overran.
+    const sy = cy + 120;
+    p.pointer("pointermove", cx + 0.2 * 60, sy);
+    const px = scaleOf(p);
+    p.pointer("pointerdown", cx, sy - 0.2 * px);
+    p.pointer("pointermove", cx, sy - 0.7071 * px);
+    p.pointer("pointerup", cx, sy - 0.7071 * px);
+    assert.equal(p.error(), null);
+    assert.ok(p.tokens().length > 0, "the first tile was committed: " + code(p));
+    assert.ok(/^2>?\d/.test(code(p)), "the seed branch was written: " + code(p));
+  });
+
+  it("the paint surface is a full-stage overlay above the canvas", () => {
+    // The page's own markup carries the layer's geometry: absolute inset 0
+    // (covers the whole stage) and a z-index above the canvas.
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    assert.match(html, /#drag-layer \{[^}]*position: absolute; inset: 0; z-index: 4;/);
+    assert.match(html, /touch-action: none/);
+  });
+
+  // The seed line is framed at a few dozen px per world unit; measure its
+  // scale from the status line so distances are expressed in world units.
+  // The seed line is the default current 2-gon through the origin. The
+  // plain "2" puts its polygon on the side above the line (screen -y);
+  // painting below it first turns the line round with "2>".
+  it("dragging above the seed line paints the first tile with no turn", () => {
+    const p = mountPage();
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    // Hover first so the seed line is framed and the scale is final.
+    p.pointer("pointermove", cx + 0.2 * 60, cy);
+    const px = scaleOf(p);
+    // Start just above the line, then paint out to a square's centre,
+    // which is 1/(2 sin(pi/4)) ~= 0.7071 units from the side.
+    p.pointer("pointerdown", cx, cy - 0.2 * px);
+    p.pointer("pointermove", cx, cy - 0.7071 * px);
+    p.pointer("pointerup", cx, cy - 0.7071 * px);
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "24");
+    assert.equal(p.cursor(), 2);
+  });
+
+  it("dragging below the seed line turns the line round first", () => {
+    const p = mountPage();
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    p.pointer("pointermove", cx + 0.2 * 60, cy);
+    const px = scaleOf(p);
+    p.pointer("pointerdown", cx, cy + 0.2 * px);
+    p.pointer("pointermove", cx, cy + 0.7071 * px);
+    p.pointer("pointerup", cx, cy + 0.7071 * px);
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "2>4");
+  });
+
+  it("a short reach from the seed line makes a triangle", () => {
+    const p = mountPage();
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    p.pointer("pointermove", cx + 0.2 * 60, cy);
+    const px = scaleOf(p);
+    p.pointer("pointerdown", cx, cy - 0.2 * px);
+    p.pointer("pointermove", cx, cy - 0.5 * px);
+    p.pointer("pointerup", cx, cy - 0.5 * px);
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "23");
+  });
+
+  it("a drag from empty space appends the seed branch to existing code", () => {
+    const p = mountPage();
+    p.key("4");                      // a square at the origin
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    // Drag well clear of the existing square, on empty canvas, where the
+    // seed line is the thing to aim at.
+    const sx = cx + 300;
+    const sy = cy - 170;
+    p.pointer("pointermove", sx, sy);
+    const px = scaleOf(p);
+    p.pointer("pointerdown", sx, sy - 0.2 * px);
+    p.pointer("pointermove", sx, sy - 0.7071 * px);
+    p.pointer("pointerup", sx, sy - 0.7071 * px);
+    assert.equal(p.error(), null);
+    // The seed branch goes first, the existing square follows as a sibling.
+    assert.ok(/^2>?\d/.test(code(p)), "the seed branch was written first: " + code(p));
+    assert.ok(code(p).endsWith("4"), "the existing square is still there: " + code(p));
+  });
+
+  it("the first-tile preview has its centre on the line's perpendicular", () => {
+    // The seed line runs along x, so its perpendicular through the middle
+    // is the y-axis. Every preview's centre must be on that axis (on the
+    // painted side), with a vertex on the same axis.
+    const p = mountPage();
+    const g = globalThis as any;
+    for (const n of [3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+      for (const worldY of [-0.3, 0.3]) {
+        const centre = g.TilePaint.previewCentre(n, worldY);
+        assert.ok(centre, n + "-gon has a preview");
+        assert.ok(Math.abs(centre.x) < 1e-6, n + "-gon centre is on the y-axis: x=" + centre.x);
+        assert.equal(Math.sign(centre.y), Math.sign(worldY), n + "-gon centre is on the painted side");
+        // The perpendicular through the centre holds a vertex for odd n
+        // and the apex (edge midpoint) for even n.
+        assert.ok(g.TilePaint.previewOnAxis(n, worldY), n + "-gon is symmetric about the perpendicular");
+      }
+    }
+    void p;
+  });
+
+  it("a click on the canvas is not a fill: the still-empty {} goes", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    p.pointer("pointerdown", cx, cy);
+    p.pointer("pointerup", cx, cy);
+    assert.deepEqual(p.tokens(), ["4"], "the click is not a fill, so the {} goes");
+    assert.equal(p.pending(), null);
+  });
+});

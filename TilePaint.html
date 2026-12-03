@@ -15,16 +15,33 @@
   }
   /* ---- canvas side ---- */
   #left { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
-  #stage { position: relative; flex: 1; overflow: hidden; }
-  #canvas { position: absolute; inset: 0; display: block; background: #fff; cursor: crosshair; }
+  /* The status line is hidden, so pad the foot like the old bar did (4px +
+     a 12px line + 4px) to keep the hint and palette where they were. */
+  #stage { position: relative; flex: 1; overflow: hidden; padding-bottom: 24px; }
+  #canvas { position: absolute; inset: 0; display: block; background: #fdfaf1; cursor: crosshair; }
   #empty-note {
     position: absolute; bottom: 12px; left: 14px; color: #9ca3af; font-size: 13px;
     pointer-events: none; transition: opacity .3s; z-index: 5;
   }
+  // An error line overlays the foot of the stage: lift the hint above it.
+  #stage.has-error #empty-note { bottom: 34px; }
+  /* A transparent layer over the canvas takes the press. Previously the
+     status line below the canvas shrank the stage; the canvas is absolutely
+     positioned inside it, so with the status hidden it can overrun the
+     stage's bottom and be covered by the code panel — drags then missed the
+     canvas. A full-stage layer above the canvas keeps every pixel paintable
+     whatever the DOM stubs or the layout do, and it uses the canvas' own
+     pointer styles so painting still feels the same. */
+  #drag-layer {
+    position: absolute; inset: 0; z-index: 4; cursor: crosshair;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #drag-layer.grabbing { cursor: grabbing; }
   /* Floating instruction palette over the canvas (replaces the old help bar). */
   #toolbar {
     position: absolute; top: 10px; right: 12px; z-index: 6;
     display: flex; flex-direction: column; gap: 7px;
+    align-items: center; justify-content: flex-start;
     padding: 8px 9px 9px; border: 1px solid #e5e7eb; border-radius: 12px;
     background: rgba(255,255,255,0.88); backdrop-filter: blur(3px);
     box-shadow: 0 2px 12px rgba(17,24,39,0.12); user-select: none;
@@ -33,10 +50,12 @@
   .tb-group { display: flex; flex-direction: column; gap: 3px; align-items: center; }
   .tb-label {
     font-size: 8.5px; letter-spacing: .14em; text-transform: uppercase;
-    color: #9ca3af; align-self: flex-start; padding-left: 2px;
+    color: #9ca3af; align-self: center; padding-left: .14em;
+    text-align: center;
   }
-  .tb-row { display: grid; grid-template-columns: repeat(6, 30px); gap: 3px; }
-  .tb-row.tb-wide { grid-template-columns: repeat(5, 30px); }
+  /* Groups are at most five buttons wide and every row is centred, so a
+     short row (e.g. the two turns) sits in the middle. */
+  .tb-row { display: grid; grid-auto-flow: column; grid-auto-columns: 30px; gap: 3px; justify-content: center; }
   .tb {
     width: 30px; height: 34px; padding: 0; border: 1px solid #e2e5ea; border-radius: 7px;
     background: #fff; cursor: pointer; display: grid; place-items: center;
@@ -52,11 +71,14 @@
   .tb-trail.is-off .tb-surf { fill: #ffffff; }
   .tb-trail.is-off .tb-hatchmark { display: block; opacity: .45; }
   .tb-trail.is-off .tb-tglyph { fill: #374151; }
-  #status {
-    padding: 4px 14px; font-size: 12px; color: #374151; background: #fff;
-    border-top: 1px solid #e5e7eb; min-height: 16px; font-family: ui-monospace, monospace;
+  /* The status line is hidden; it is kept only to surface an error. */
+  #status { display: none; }
+  #status.error {
+    display: block; position: absolute; left: 0; right: 0; bottom: 0; z-index: 7;
+    padding: 4px 14px; font-size: 12px; color: #b00020; font-weight: 600;
+    background: #fff; border-top: 1px solid #e5e7eb;
+    font-family: ui-monospace, monospace;
   }
-  #status.error { color: #b00020; font-weight: 600; }
 
   /* ---- code side ---- */
   #right {
@@ -98,6 +120,10 @@
     background: #fff; color: #334155; cursor: pointer;
   }
   #clearbtn:hover { background: #f1f5f9; }
+  /* The shortcut key "c" stands out, with the rest of the word as a grey
+     hint (like the grey "1" in front of 10 and 11 on the polygons). */
+  #clearbtn .key { color: #111827; font-weight: 700; }
+  #clearbtn .hint { color: #9ca3af; }
   #readout { margin-left: 10px; font-family: ui-monospace, monospace; }
 </style>
 </head>
@@ -106,15 +132,15 @@
   <div id="stage">
     <canvas id="canvas"></canvas>
     <div id="toolbar"></div>
-    <div id="empty-note">click a tile to jump to its code · drag a tile to paint a branch</div>
+    <div id="empty-note">click a tile to jump to its code · drag a tile to paint a branch · drag empty space to start</div>
+    <div id="status"></div>
   </div>
-  <div id="status"></div>
 </div>
 <div id="right">
   <div id="right-head">code &mdash; executed instructions</div>
   <div id="codewrap"><div id="code"></div></div>
   <div id="bigbar">
-    <button id="clearbtn">clear</button>
+    <button id="clearbtn" title="clear the code — key c"><span class="key">c</span><span class="hint">lear</span></button>
     <span id="readout"></span>
   </div>
 </div>
@@ -2318,9 +2344,13 @@ globalThis.TDAI = {
   const statusEl = document.getElementById("status");
   const emptyNote = document.getElementById("empty-note");
   const readout = document.getElementById("readout");
-  document.getElementById("clearbtn").addEventListener("click", () => {
-    tokens.length = 0; cursor = 0; refresh();
-  });
+  // Paint a transparent layer over the canvas so a press lands on it while
+  // the pointer still works like it did on the canvas itself (pointer
+  // capture, the page's own cursor, no text selection or touch panning).
+  const dragLayer = document.createElement("div");
+  dragLayer.id = "drag-layer";
+  stage.appendChild(dragLayer);
+  document.getElementById("clearbtn").addEventListener("click", () => clearCode());
 
   // ---- Model -------------------------------------------------------
   // tokens: the executed instruction sequence (one char each, in the
@@ -2339,6 +2369,16 @@ globalThis.TDAI = {
 
   // Drag state while painting a branch.
   let drag = null;      // { originToken, originPoly, edge, sides, preview, colour, trail }
+  // Hovering empty space means "drag here to paint the first tile"; the
+  // seed line is included in the view then, so it is visible to aim at.
+  let dragHover = false;
+
+  // A pair opened with "{": both brackets are inserted and the caret waits
+  // between them. That pair is filed for a possible clean-up, which only
+  // happens once the caret has left it without a polygon inside — i.e.
+  // the fit is still an empty "{}" and the caret is not between the
+  // brackets. While the caret is between them the pair stays.
+  let pendingBranch = null; // { open: index of "{" } while the pair is empty
 
   // ---- Instrumented executor ---------------------------------------
   // A faithful re-implementation of the simple-language subset of
@@ -2439,6 +2479,7 @@ globalThis.TDAI = {
     } catch (err) {
       model.error = err;
     }
+    prunePendingBranch();
     renderCanvas();
     renderCode();
     renderStatus();
@@ -2473,6 +2514,10 @@ globalThis.TDAI = {
     }
     if (!isFinite(minX)) { minX = -0.5; maxX = 0.5; minY = -0.5; maxY = 0.5; }
     // Include the drag preview in the framing.
+    if (dragHover && !drag) {
+      const seed = seedPoly();
+      if (seed) { const b = seed.bbox; minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY); maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY); }
+    }
     if (drag && drag.preview) {
       const b = drag.preview.bbox;
       minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
@@ -2518,8 +2563,8 @@ globalThis.TDAI = {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     computeView(dpr);
 
-    // Background.
-    ctx.fillStyle = "#ffffff";
+    // Background: a whisper of honey, just enough to warm the white.
+    ctx.fillStyle = "#fdfaf1";
     ctx.fillRect(0, 0, view.w, view.h);
     drawGrid();
 
@@ -2535,9 +2580,12 @@ globalThis.TDAI = {
       } else {
         ctx.fillStyle = cssColour(poly.colour);
         ctx.fill();
-        ctx.strokeStyle = "rgba(0,0,0,0.25)"; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.strokeStyle = "rgba(0,0,0,0.3)"; ctx.lineWidth = 2; ctx.stroke();
       }
     }
+
+    // Seed line while hovering empty space: where a first-tile drag grows from.
+    if (dragHover && !drag) drawSeedLine();
 
     // Drag preview (prospective polygon), not yet in the code.
     if (drag && drag.preview) {
@@ -2577,7 +2625,7 @@ globalThis.TDAI = {
     // Faint unit grid around the origin to keep orientation.
     const s = view.scale;
     if (s < 12) return;
-    ctx.strokeStyle = "rgba(0,0,0,0.05)";
+    ctx.strokeStyle = "rgba(0,0,0,0.09)";
     ctx.lineWidth = 1;
     const worldLeft = Math.floor(-view.ox / s) - 1;
     const worldRight = Math.ceil((view.w - view.ox) / s) + 1;
@@ -2594,7 +2642,7 @@ globalThis.TDAI = {
     }
     ctx.stroke();
     // Axes.
-    ctx.strokeStyle = "rgba(0,0,0,0.14)";
+    ctx.strokeStyle = "rgba(0,0,0,0.22)";
     ctx.beginPath();
     ctx.moveTo(Math.round(view.ox) + 0.5, 0); ctx.lineTo(Math.round(view.ox) + 0.5, view.h);
     ctx.moveTo(0, Math.round(view.oy) + 0.5); ctx.lineTo(view.w, Math.round(view.oy) + 0.5);
@@ -2606,6 +2654,19 @@ globalThis.TDAI = {
     return new T.RegularPolygon(T.UNATTACHED_ID, state.spec, state.geometry || new T.EuclideanGeometry(), {
       direction: state.direction, colour: state.colour, leaveTrail: state.leaveTrail,
     });
+  }
+
+  // The seed line (the default current 2-gon) drawn while hovering empty
+  // space, so the "drag to paint the first tile" target is visible.
+  function drawSeedLine() {
+    const seed = seedPoly();
+    if (!seed) return;
+    const [a, b] = seed.vertices.map(toScreen);
+    ctx.save();
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    ctx.strokeStyle = cssColour(seed.colour); ctx.lineWidth = 3;
+    ctx.setLineDash([7, 5]); ctx.stroke(); ctx.setLineDash([]);
+    ctx.restore();
   }
 
   function drawCaretHighlight() {
@@ -2778,11 +2839,13 @@ globalThis.TDAI = {
     const set = model.set;
     if (model.error) {
       statusEl.classList.add("error");
+      stage.classList.add("has-error");
       statusEl.textContent = "ERROR: " + (model.error.message || String(model.error));
       readout.textContent = "";
       return;
     }
     statusEl.classList.remove("error");
+    stage.classList.remove("has-error");
     const cur = model.current;
     statusEl.textContent =
       "tiles " + (set ? set.size : 0) +
@@ -2790,23 +2853,101 @@ globalThis.TDAI = {
       (cur ? " · current n=" + cur.n + " dir=" + cur.direction +
         " colour=" + cur.colour + " trail=" + cur.leaveTrail : "");
     readout.textContent = drag
-      ? "painting: " + drag.sides + " sides, edge " + drag.edge
+      ? drag.seed
+        ? "first tile: paint across the seed line"
+        : "painting: " + drag.sides + " sides, edge " + drag.edge
       : "";
     updateToolbar();
   }
 
   // ---- Editing -----------------------------------------------------
-  function insertToken(ch) {
-    tokens.splice(cursor, 0, ch);
-    cursor++;
+  // A "{" inserts both brackets and the caret waits between them. That
+  // pair is "pending": it may still be dropped, but ONLY while it is empty
+  // AND the caret is not between the brackets (i.e. the caret has moved
+  // away without filling it). While the caret sits between the brackets
+  // the pair is kept — that is where the next growth goes.
+  function pendingOpen() {
+    const p = pendingBranch;
+    if (!p) return -1;
+    return tokens[p.open] === "{" && tokens[p.open + 1] === "}" ? p.open : -1;
+  }
+
+  // True when the caret is between a still-pending pair's brackets.
+  function caretInsidePair() {
+    const open = pendingOpen();
+    return open >= 0 && cursor === open + 1;
+  }
+
+  // Drop the pending pair if it is still empty and the caret has LEFT it.
+  // While the caret is between the brackets the pair is kept and stays
+  // pending, so walking off later still cleans up an empty "{}".
+  // abandoned: true when the action itself (a canvas click) rules the
+  // still-empty pair out, even though the caret is between its brackets.
+  function prunePendingBranch(abandoned) {
+    const open = pendingOpen();
+    if (open < 0) { pendingBranch = null; return; }
+    if (cursor === open + 1 && !abandoned) return;
+    pendingBranch = null;
+    tokens.splice(open, 2);
+    cursor = Math.max(0, Math.min(cursor > open + 1 ? cursor - 2 : cursor, tokens.length));
+  }
+
+  // Take the pending, still-empty pair away and refresh.
+  function dropPendingBranch() {
+    const open = pendingOpen();
+    pendingBranch = null;
+    if (open < 0) { refresh(); return; }
+    tokens.splice(open, 2);
+    cursor = Math.max(0, Math.min(cursor > open + 1 ? cursor - 2 : cursor, tokens.length));
+    refresh();
+    scrollCaretIntoView();
+  }
+
+  // Empty the code (the clear button, and the "c" key).
+  function clearCode() {
+    tokens.length = 0;
+    cursor = 0;
+    pendingBranch = null;
     refresh();
   }
 
+  function insertSiblings(chars) {
+    tokens.splice(cursor, 0, ...chars);
+    cursor += chars.length;
+  }
+
+  function insertToken(ch) {
+    if (ch === "{") {
+      // Insert both brackets and park the caret between them. The pair is
+      // pending while the caret stays there; the next polygon grows
+      // inside it. A second "{" just nests another pair.
+      pendingBranch = null;
+      tokens.splice(cursor, 0, "{", "}");
+      pendingBranch = { open: cursor };
+      cursor++;
+      refresh();
+      return;
+    }
+    insertSiblings(ch);
+    refresh();
+  }
+
+  // Paste or drop several tokens: they land after the caret, so no pending
+  // pair can span them.
+  function insertTokens(chars) {
+    pendingBranch = null;
+    if (!chars.length) return;
+    insertSiblings(chars);
+    refresh();
+  }
+
+  function moveCaretTo(pos) {
+    cursor = Math.max(0, Math.min(tokens.length, pos));
+  }
+
   function moveCursor(delta) {
-    cursor = Math.max(0, Math.min(tokens.length, cursor + delta));
-    renderCode();
-    renderCanvas();
-    renderStatus();
+    moveCaretTo(cursor + delta);
+    refresh();
   }
 
   // ---- Resolve a click to a polygon + its source token ------------
@@ -2892,6 +3033,156 @@ globalThis.TDAI = {
         colour: originPoly.colour, leaveTrail: true,
       });
     } catch (e) { return null; }
+  }
+
+  // ---- Drag from empty space: seed the first tile -------------------
+  // With no tile under the pointer, a drag paints a polygon across the
+  // nearest edge of the current seed line — the default current polygon,
+  // the 1-unit 2-gon centred at the origin. On release the line plus that
+  // polygon are written to the code, so the first tile is one drag away.
+  function seedPoly() {
+    const st = model.tokenStates && model.tokenStates[0];
+    return st && st.poly && st.poly.geometry ? polyFromState(st.poly) : null;
+  }
+
+  // Index of the line's side the pointer is nearest (0 or 1). A 2-gon's
+  // "edges" both run the full length of the line, so pick the side the
+  // pointer lies on; if the pointer is off the ends, the nearest end.
+  function nearestLineEdge(line, world) {
+    const vs = line.vertices;
+    const a = vs[0], b = vs[1];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = ((world.x - a.x) * dx + (world.y - a.y) * dy) / len2;
+    // Which way the pointer lies across the line: the sign of the cross
+    // product picks the side, so a pointer on one side always gets the
+    // polygon grown toward it.
+    const cross = dx * (world.y - a.y) - dy * (world.x - a.x);
+    const side = cross >= 0 ? 0 : 1;
+    if (t < 0 || t > 1) {
+      const d0 = Math.hypot(world.x - a.x, world.y - a.y);
+      const d1 = Math.hypot(world.x - b.x, world.y - b.y);
+      return d0 <= d1 ? 0 : 1;
+    }
+    return side;
+  }
+
+  // A preview of the new polygon for a first-tile drag. The polygon grows
+  // across a side of the seed line, so:
+  //  - its centre lies on the line's perpendicular through the side's
+  //    midpoint (the y-axis for the seed line), apothem a = R cos(pi/n)
+  //    out from the side, R its circumradius;
+  //  - the side it grows from is 2R sin(pi/n) long (R = half the line for a
+  //    2-gon, whose ends are the line's);
+  //  - its ring turns one way from that side, so a polygon built from that
+  //    side with the seed's direction has a vertex on the same
+  //    perpendicular: one end of the axis for odd n, the far apex for even.
+  // The pointer only picks which side of the line the polygon goes to.
+  function linePreview(line, sides, world) {
+    const vs = line.vertices;
+    const p0 = vs[0], p1 = vs[1];
+    const mx = (p0.x + p1.x) / 2, my = (p0.y + p1.y) / 2;
+    const dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const half = len / 2;
+    const n = sides;
+    // The ring's turning side is fixed by the line's direction: with the
+    // seed line that is the side away from the screen's up (-y).
+    const nx = -uy, ny = ux;
+    // Which side of the line the pointer is on: the polygon goes to that
+    // side (the mirrored growth edge).
+    const onPointerSide = (world.x - mx) * nx + (world.y - my) * ny >= 0;
+    const sgn = onPointerSide ? 1 : -1;
+    // Growth edge ends on the line, and the centre on the perpendicular.
+    const a = half / (n === 2 ? 1 : Math.tan(Math.PI / n));
+    const cx = mx + sgn * nx * a, cy = my + sgn * ny * a;
+    const sx = sgn * ux * half, sy = sgn * uy * half;
+    const endA = { x: cx + sx - sgn * nx * a, y: cy + sy - sgn * ny * a };
+    const endB = { x: cx - sx - sgn * nx * a, y: cy - sy - sgn * ny * a };
+    try {
+      return new T.RegularPolygon(T.UNATTACHED_ID,
+        { a: endA, b: endB, n }, line.geometry,
+        { colour: line.colour, leaveTrail: true });
+    } catch (e) { return null; }
+  }
+
+  // Side count for a first tile: the polygon whose centre sits near the
+  // pointer, so a short reach is a triangle and a long one a many-sided
+  // polygon. Growing across the 1-unit seed side puts the new polygon's
+  // centre 1 / (2 sin(pi/n)) out from the side, so pick the n closest to
+  // how far the pointer reaches from the line.
+  function sidesForReach(line, world) {
+    const p0 = line.vertices[0], p1 = line.vertices[1];
+    const mx = (p0.x + p1.x) / 2, my = (p0.y + p1.y) / 2;
+    const dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const reach = Math.abs((world.x - mx) * (-dy / len) + (world.y - my) * (dx / len));
+    let best = 3, bestD = Infinity;
+    for (let n = 3; n <= 11; n++) {
+      const centreDist = 1 / (2 * Math.sin(Math.PI / n));
+      const d = Math.abs(centreDist - reach);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  }
+
+  // Start a first-tile drag from empty space: aim it at the seed line's
+  // side under the pointer.
+  function startSeedDrag(sx, sy, pointerId) {
+    if (model.error) return false;
+    const seed = seedPoly();
+    if (!seed) return false;
+    const world = toWorld(sx, sy);
+    const edge = nearestLineEdge(seed, world);
+    const centre = seed.geometry.circumcenter(seed.spec.a, seed.spec.b, seed.n);
+    drag = {
+      seed: true, originPoly: seed, originToken: null, edge, sides: 2,
+      preview: null, originCenter: centre, pointer: [sx, sy], moved: false, pointerId,
+    };
+    return true;
+  }
+
+  // Graft the seed line plus the painted polygon onto the code. The line
+  // is written as "2" turned to the painted side, then the polygon is
+  // grown from it; the rest of the code follows, unchanged.
+  function commitSeedBranch(d) {
+    const seed = d.originPoly;
+    const n = d.sides;
+    if (!(n >= 2)) { renderCanvas(); return; }
+    const vs = seed.vertices;
+    const a = vs[d.edge], b = vs[(d.edge + 1) % vs.length];
+    // The polygon to grow across the chosen side (the instruction grows on
+    // the active edge traversed in reverse).
+    const grown = new T.RegularPolygon(T.UNATTACHED_ID,
+      { a: { x: b.x, y: b.y }, b: { x: a.x, y: a.y }, n }, seed.geometry, {});
+    // Which way the line must face to grow that polygon. The line has two
+    // sides, one on each side of it; the direction that grows a polygon
+    // whose centre lies on the painted side is the one to use.
+    const mid = { x: (vs[0].x + vs[1].x) / 2, y: (vs[0].y + vs[1].y) / 2 };
+    const c = grown.geometry.circumcenter(grown.spec.a, grown.spec.b, n);
+    let dir = null;
+    for (const cand of [0, 1]) {
+      const line = new T.RegularPolygon(T.UNATTACHED_ID,
+        { a: seed.spec.a, b: seed.spec.b, n: 2 }, seed.geometry, { direction: cand });
+      const [from, to] = line.edge();
+      const test = new T.RegularPolygon(T.UNATTACHED_ID,
+        { a: to, b: from, n }, seed.geometry, {});
+      const tc = test.geometry.circumcenter(test.spec.a, test.spec.b, n);
+      // Same side of the line as the painted polygon's centre?
+      if ((tc.y - mid.y > 0) === (c.y - mid.y > 0)) { dir = cand; break; }
+    }
+    if (dir === null) { renderCanvas(); return; }
+    // "2" starts the line in the seed's direction (one of the two sides);
+    // painting the other side needs one turn.
+    const turn = dir === seed.direction ? "" : ">";
+    const digit = n < 10 ? String(n) : String(n - 10);
+    // Seed as a top-level branch: "2", the turn if needed, the polygon.
+    // Existing code follows as siblings.
+    tokens = ["2", turn, digit, ...tokens].filter((t) => t !== "");
+    cursor = 2 + (turn ? 1 : 0);
+    refresh();
+    scrollCaretIntoView();
   }
 
   // ---- Polygon tree ------------------------------------------------
@@ -3020,8 +3311,14 @@ globalThis.TDAI = {
         'stroke="var(--accent)" stroke-width="1.7"/>'
       : '<polygon points="' + ngonPoints(n, 14, 12, 9.6) + '" fill="rgba(225,29,72,0.10)" ' +
         'stroke="var(--accent)" stroke-width="1.7" stroke-linejoin="round"/>';
-    return svgWrap(shape +
-      '<text x="14" y="15.4" font-size="8.4" font-weight="800" fill="#374151" ' +
+    // "0" grows a decagon and "1" a hendecagon: show the grey "1" in front
+    // so the button reads 10 / 11, while the shortcut key stays dark.
+    const label = n >= 10
+      ? '<text x="11.6" y="15.4" font-size="8.4" font-weight="800" fill="#9ca3af" ' +
+        'text-anchor="middle">1</text>'
+      : "";
+    return svgWrap(shape + label +
+      '<text x="' + (n >= 10 ? 16.4 : 14) + '" y="15.4" font-size="8.4" font-weight="800" fill="#374151" ' +
       'text-anchor="middle">' + esc(ch) + "</text>");
   }
   function colourIcon(ch, idx) {
@@ -3087,6 +3384,7 @@ globalThis.TDAI = {
     spec.el = b;
     return b;
   }
+  // A labelled group of buttons, laid out five per row.
   function toolGroup(label, specs) {
     const g = document.createElement("div");
     g.className = "tb-group";
@@ -3094,10 +3392,12 @@ globalThis.TDAI = {
     l.className = "tb-label";
     l.textContent = label;
     g.appendChild(l);
-    const row = document.createElement("div");
-    row.className = "tb-row";
-    for (const s of specs) row.appendChild(toolButton(s));
-    g.appendChild(row);
+    for (let i = 0; i < specs.length; i += 5) {
+      const row = document.createElement("div");
+      row.className = "tb-row";
+      for (const s of specs.slice(i, i + 5)) row.appendChild(toolButton(s));
+      g.appendChild(row);
+    }
     return g;
   }
 
@@ -3114,6 +3414,14 @@ globalThis.TDAI = {
       });
     }
     toolbarEl.appendChild(toolGroup("polygons", polys));
+
+    const turns = [
+      { key: ">", title: "turn the active edge clockwise — key " + JSON.stringify(">") + " or " + JSON.stringify("."),
+        icon: turnIcon(">.") },
+      { key: "<", title: "turn the active edge counter-clockwise — key " + JSON.stringify("<") + " or " + JSON.stringify(","),
+        icon: turnIcon("<,") },
+    ];
+    toolbarEl.appendChild(toolGroup("turns", turns));
 
     const cols = [];
     for (const ch of COLOUR_CHARS) {
@@ -3133,12 +3441,7 @@ globalThis.TDAI = {
         icon: stepIcon(DQ, false) },
       { key: "'", title: "step the colour back through the rainbow — key " + JSON.stringify("'"),
         icon: stepIcon(SQ, true) },
-      { key: ">", title: "turn the active edge clockwise — key " + JSON.stringify(">") + " or " + JSON.stringify("."),
-        icon: turnIcon(">.") },
-      { key: "<", title: "turn the active edge counter-clockwise — key " + JSON.stringify("<") + " or " + JSON.stringify(","),
-        icon: turnIcon("<,") },
-      { key: "{", title: "save the current polygon — open a branch; key " + JSON.stringify("{"), icon: braceIcon("{") },
-      { key: "}", title: "restore the saved polygon — close a branch; key " + JSON.stringify("}"), icon: braceIcon("}") },
+      { key: "{", title: "insert { } around the caret — key " + JSON.stringify("{"), icon: braceIcon("{") },
     ];
     toolbarEl.appendChild(toolGroup("commands", cmds));
     trailButton = trailSpec.el;
@@ -3163,12 +3466,66 @@ globalThis.TDAI = {
     return [ev.clientX - r.left, ev.clientY - r.top];
   }
 
-  canvas.addEventListener("pointerdown", (ev) => {
+  // Only the primary mouse button (or a touch / pen) paints; a right or
+  // middle click must not start a drag.
+  function isPrimaryPointer(ev) {
+    return ev.button === undefined || ev.button === 0 || ev.pointerType === "touch" || ev.pointerType === "pen";
+  }
+
+  // While a drag paints a branch, skip the hover work below: the drag owns
+  // the pointer. The listeners sit on the drag layer (the clickable area
+  // over the canvas); localPoint still measures from the canvas, which
+  // shares its box.
+  dragLayer.addEventListener("pointermove", (ev) => {
+    if (drag) {
+      if (model.error) return;
+      const [sx, sy] = localPoint(ev);
+      const world = toWorld(sx, sy);
+      if (drag.seed) {
+        drag.edge = nearestLineEdge(drag.originPoly, world);
+        drag.sides = sidesForReach(drag.originPoly, world);
+        drag.preview = linePreview(drag.originPoly, drag.sides, world);
+      } else {
+        drag.edge = nearestEdge(drag.originPoly, world);
+        drag.sides = sideCountFor(drag.originPoly, drag.edge, world);
+        drag.preview = previewPolygon(drag.originPoly, drag.edge, drag.sides);
+      }
+      drag.pointer = [sx, sy];
+      drag.moved = true;
+      renderCanvas();
+      renderStatus();
+      return;
+    }
     if (model.error) return;
     const [sx, sy] = localPoint(ev);
+    // Hover feedback: grab a tile, or paint the first tile from the seed.
     const hit = hitTest(sx, sy);
-    if (!hit) return;
-    canvas.setPointerCapture(ev.pointerId);
+    const seed = !hit && seedPoly();
+    dragHover = seed;
+    dragLayer.classList.toggle("grabbing", !!(hit || seed));
+    return;
+  });
+
+  dragLayer.addEventListener("pointerdown", (ev) => {
+    // The click's default would take focus off the breadcrumb input; keep
+    // it, so that a click or drag is the next action rather than a blur.
+    if (ev.preventDefault) ev.preventDefault();
+    // A click or drag is not a fill: a "{}" opened earlier and still
+    // pending was not used, so it goes (the caret is about to leave it).
+    if (pendingBranch) { prunePendingBranch(true); refresh(); }
+    if (!isPrimaryPointer(ev)) return;
+    const [sx, sy] = localPoint(ev);
+    const hit = hitTest(sx, sy);
+    if (!hit) {
+      // Empty space: a drag paints the first tile from the seed line.
+      if (!startSeedDrag(sx, sy, ev.pointerId)) { dragHover = false; return; }
+      if (dragLayer.setPointerCapture) dragLayer.setPointerCapture(ev.pointerId);
+      dragHover = false;
+      renderCanvas();
+      return;
+    }
+    if (model.error) return;
+    if (dragLayer.setPointerCapture) dragLayer.setPointerCapture(ev.pointerId);
     const originPoly = hit.poly;
     const geom = originPoly.geometry;
     const world = toWorld(sx, sy);
@@ -3178,31 +3535,26 @@ globalThis.TDAI = {
     const centre = geom.circumcenter(originPoly.spec.a, originPoly.spec.b, originPoly.n);
     drag = {
       originPoly, originToken: hit.src, edge, sides, preview,
-      originCenter: centre, pointer: [sx, sy], moved: false,
+      originCenter: centre, pointer: [sx, sy], moved: false, pointerId: ev.pointerId,
     };
     renderCanvas();
   });
 
-  canvas.addEventListener("pointermove", (ev) => {
-    if (model.error) return;
-    const [sx, sy] = localPoint(ev);
-    if (drag) {
-      const world = toWorld(sx, sy);
-      drag.edge = nearestEdge(drag.originPoly, world);
-      drag.sides = sideCountFor(drag.originPoly, drag.edge, world);
-      drag.preview = previewPolygon(drag.originPoly, drag.edge, drag.sides);
-      drag.pointer = [sx, sy];
-      drag.moved = true;
-      renderCanvas();
-      renderStatus();
-      return;
-    }
-    // Hover feedback.
-    const hit = hitTest(sx, sy);
-    canvas.style.cursor = hit ? "grab" : "crosshair";
+  // A release that never reaches the drag layer (the pointer was captured,
+  // or the browser cancelled it) must not leave a half-painted drag behind.
+  window.addEventListener("pointerup", (ev) => {
+    if (!drag || (ev.pointerId !== undefined && ev.pointerId !== drag.pointerId)) return;
+    finishDrag(ev);
   });
+  window.addEventListener("pointercancel", () => { drag = null; renderCanvas(); });
 
-  canvas.addEventListener("pointerup", (ev) => {
+  // The release that ends a paint arrives on the drag layer (pointer capture
+  // keeps it there even off the element); take it from there too.
+  dragLayer.addEventListener("pointerup", (ev) => finishDrag(ev));
+  dragLayer.addEventListener("pointercancel", () => { drag = null; renderCanvas(); });
+  dragLayer.addEventListener("pointerleave", () => { if (!drag) { dragHover = false; renderCanvas(); } });
+
+  function finishDrag(ev) {
     if (!drag) return;
     const [sx, sy] = localPoint(ev);
     const d = drag; drag = null;
@@ -3210,8 +3562,8 @@ globalThis.TDAI = {
       // A click: jump the code caret to just after the token that created
       // the tile, so the caret highlight shows that very polygon.
       if (d.originToken !== null && d.originToken !== undefined) {
-        cursor = Math.min(tokens.length, d.originToken + 1);
-        renderCode(); renderCanvas(); renderStatus();
+        moveCaretTo(d.originToken + 1);
+        refresh();
         scrollCaretIntoView();
       } else {
         renderCanvas();
@@ -3219,10 +3571,9 @@ globalThis.TDAI = {
       return;
     }
     // A drag: commit the branch into the code and re-execute.
-    commitBranch(d);
-  });
-
-  canvas.addEventListener("pointercancel", () => { drag = null; renderCanvas(); });
+    if (d.seed) commitSeedBranch(d);
+    else commitBranch(d);
+  }
 
   function scrollCaretIntoView() {
     const c = codeEl.querySelector(".caret");
@@ -3286,30 +3637,75 @@ globalThis.TDAI = {
   // ---- Keyboard ----------------------------------------------------
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.isComposing) return;
     const k = e.key;
+    keystroke = true;   // the focusout below must not read this as a blur
     if (k === "ArrowLeft") { e.preventDefault(); moveCursor(-1); return; }
     if (k === "ArrowRight") { e.preventDefault(); moveCursor(1); return; }
     if (k === "ArrowUp") { e.preventDefault(); moveCursorUpDown(-1); return; }
     if (k === "ArrowDown") { e.preventDefault(); moveCursorUpDown(1); return; }
-    if (k === "Home") { e.preventDefault(); cursor = 0; refresh(); scrollCaretIntoView(); return; }
-    if (k === "End") { e.preventDefault(); cursor = tokens.length; refresh(); scrollCaretIntoView(); return; }
+    if (k === "Home") { e.preventDefault(); moveCaretTo(0); refresh(); scrollCaretIntoView(); return; }
+    if (k === "End") { e.preventDefault(); moveCaretTo(tokens.length); refresh(); scrollCaretIntoView(); return; }
     if (k === "Backspace") {
       e.preventDefault();
+      // Inside a just-opened pair: one backspace takes the whole pair.
+      if (caretInsidePair()) {
+        dropPendingBranch();
+        return;
+      }
       if (cursor > 0) { tokens.splice(cursor - 1, 1); cursor--; refresh(); scrollCaretIntoView(); }
       return;
     }
     if (k === "Delete") {
       e.preventDefault();
+      // The "}" right at the caret is a pending pair's close: this removes
+      // that whole pair.
+      if (caretInsidePair()) {
+        dropPendingBranch();
+        return;
+      }
       if (cursor < tokens.length) { tokens.splice(cursor, 1); refresh(); scrollCaretIntoView(); }
       return;
     }
-    if (k === "Enter") { e.preventDefault(); return; }
     if (k.length !== 1) return;
     if (k === " " || k === "\t" || k === "\n" || k === "\r") { e.preventDefault(); return; }
-    if (!SINGLE.has(k)) { e.preventDefault(); return; }
+    // "c" clears the code (the same as the clear button).
+    if (k === "c" || k === "C") {
+      if (!e.repeat) { e.preventDefault(); clearCode(); scrollCaretIntoView(); }
+      return;
+    }
+    if (!SINGLE.has(k) || e.repeat) { e.preventDefault(); return; }
     e.preventDefault();
     insertToken(k);
     scrollCaretIntoView();
+  });
+
+  // Paste lands after the caret (it cannot fill a pair the caret is inside;
+  // refresh() then cleans up a pair the paste started from, unless the
+  // caret is between its brackets).
+  function pastedTokens(text) {
+    let ok = "";
+    for (const ch of text) if (SINGLE.has(ch) && ch !== "}") ok += ch;
+    return ok;
+  }
+  window.addEventListener("paste", (e) => {
+    const text = (e.clipboardData || window.clipboardData).getData("text") || "";
+    const ok = pastedTokens(text);
+    if (!ok) return;
+    e.preventDefault();
+    insertTokens(ok.split(""));
+    scrollCaretIntoView();
+  });
+
+  // Focus only leaves when the user clicks away: a click that lands on the
+  // canvas or the palette blurs the input first, so that blur is the
+  // user's next action, not ours. Keystrokes never blur it.
+  let keystroke = false;
+  window.addEventListener("focusout", () => {
+    if (keystroke) { keystroke = false; return; }
+    // The page keeps focus on the input itself; losing it (e.g. the user
+    // tabbed to the palette) is not a code edit, so never drop a pending
+    // pair from here.
   });
 
   // Up/Down: move the caret between visual lines (by nesting depth order),
@@ -3338,6 +3734,39 @@ globalThis.TDAI = {
   }
 
   // ---- Init --------------------------------------------------------
+  // Expose the model for the page's DOM tests (npm test) to read; in the
+  // browser this is just a harmless global.
+  globalThis.TilePaint = {
+    get tokens() { return tokens; },
+    get cursor() { return cursor; },
+    get pending() { return pendingBranch; },
+    get error() { return model.error; },
+    get scale() { return view.scale; },
+    refresh: () => refresh(),
+    // The first-tile preview for a side count and a pointer height: where
+    // its centre is, and whether one of its vertices is on the axis.
+    previewCentre: (n, worldY) => {
+      const p = linePreview(seedPoly(), n, { x: 0, y: worldY });
+      if (!p) return null;
+      const c = p.geometry.circumcenter(p.spec.a, p.spec.b, p.n);
+      return { x: c.x, y: c.y };
+    },
+    previewOnAxis: (n, worldY) => {
+      const p = linePreview(seedPoly(), n, { x: 0, y: worldY });
+      if (!p) return false;
+      const c = p.geometry.circumcenter(p.spec.a, p.spec.b, p.n);
+      // Symmetric about the perpendicular through the centre: a vertex is
+      // on it (odd n) or the midpoint of the opposite side is (even n).
+      const onAxis = (v) => Math.abs(v.x - c.x) < 1e-6;
+      if (p.vertices.some(onAxis)) return true;
+      const vs = p.vertices;
+      for (let i = 0; i < vs.length; i++) {
+        const a = vs[i], b = vs[(i + 1) % vs.length];
+        if (onAxis({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })) return true;
+      }
+      return false;
+    },
+  };
   buildToolbar();
   refresh();
   window.addEventListener("resize", () => { renderCanvas(); });
