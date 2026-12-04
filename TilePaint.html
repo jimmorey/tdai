@@ -3364,7 +3364,9 @@ globalThis.TDAI = {
 
   function previewPolygon(originPoly, edge, sides) {
     // Grow "sides" sides across the origin polygon's edge "edge", traversed
-    // in reverse (exactly as a digit instruction would).
+    // in reverse (exactly as a digit instruction would). The new polygon
+    // keeps the colour of the tile it grows from, not the live colour the
+    // code has reached when the drag starts.
     const vs = originPoly.vertices;
     const a = vs[edge], b = vs[(edge + 1) % vs.length];
     const spec = { a: { x: b.x, y: b.y }, b: { x: a.x, y: a.y }, n: sides };
@@ -3517,21 +3519,75 @@ globalThis.TDAI = {
     // painting the other side needs one turn.
     const turn = dir === seed.direction ? "" : ">";
     const digit = n < 10 ? String(n) : String(n - 10);
-    // Seed as a top-level branch: "2", the turn if needed, the polygon.
-    // Existing code follows as siblings.
-    tokens = ["2", turn, digit, ...tokens].filter((t) => t !== "");
-    cursor = 2 + (turn ? 1 : 0);
+    // The new polygon takes the colour of the tile (line) it was dragged
+    // from, so set it before the digit (the seed starts out the default
+    // red, so a red line needs no letter).
+    const colour = colourInstruction(seed.colour);
+    // Seed as a top-level branch: "2", the turn if needed, the colour, the
+    // polygon. Existing code follows as siblings.
+    tokens = ["2", turn, colour, digit, ...tokens].filter((t) => t !== "");
+    cursor = 2 + (turn ? 1 : 0) + (colour ? 1 : 0);
     refresh();
     scrollCaretIntoView();
   }
 
-  // ---- Polygon tree ------------------------------------------------
-  // The code is the serialization of a forest of polygon nodes. A node is
-  // one growth step: the modifier instructions (turns / colour / trail)
-  // that prepare the current polygon, a digit that grows the new polygon,
-  // and the list of child polygons grown from it. Keeping the tree as the
-  // structure (rather than patching a token string) means branches can only
-  // be inserted where they really belong, so no redundant nesting arises.
+  // The instruction that sets the current colour to "colour" from the
+  // default the current polygon starts out with (red). Empty for red.
+  function colourInstruction(colour) {
+    for (const ch of COLOUR_CHARS) if (COLOUR[ch] === colour) return ch;
+    return "";
+  }
+
+  // Instructions that take the current polygon from colour "from" to
+  // colour "to": the shortest run of palette letters and colour steps
+  // (which keep the trail). Empty when nothing changes.
+  function colourPath(from, to) {
+    if (from === to) return "";
+    const stepUp = T.COLOUR_STEP_UP, stepDown = T.COLOUR_STEP_DOWN;
+    const n = T.TD_COLOUR_COUNT;
+    // Breadth-first over the colour indices, cheapest path first.
+    const prev = new Array(n).fill(null);
+    prev[from] = { ch: null, at: -1 };
+    const queue = [from];
+    while (queue.length) {
+      const cur = queue.shift();
+      if (cur === to) break;
+      for (const ch of [...COLOUR_CHARS, '"', "'"]) {
+        const next = COLOUR[ch] !== undefined
+          ? COLOUR[ch]
+          : ch === '"' ? stepUp[cur] : stepDown[cur];
+        if (prev[next]) continue;
+        prev[next] = { ch, at: cur };
+        queue.push(next);
+      }
+    }
+    if (!prev[to]) return "";
+    let out = "";
+    for (let at = to; at !== from; at = prev[at].at) out = prev[at].ch + out;
+    return out;
+  }
+
+  // The colour the code has reached just before token "at" executes: replay
+  // the colour letters and colour steps from the start (the colour the
+  // current polygon would be when the caret stands there).
+  function liveColourAt(at) {
+    let cur = model.initial ? model.initial.colour : 0;
+    for (let i = 0; i < at && i < tokens.length; i++) {
+      const ch = tokens[i];
+      if (COLOUR[ch] !== undefined) cur = COLOUR[ch];
+      else if (ch === '"') cur = T.COLOUR_STEP_UP[cur];
+      else if (ch === "'") cur = T.COLOUR_STEP_DOWN[cur];
+    }
+    return cur;
+  }
+
+  // ---- Polygon tree (parse/serialize helpers) -----------------------
+  // parseForest() and serialize() describe the code as a forest of polygon
+  // nodes and can round-trip it canonically. They are kept for reference and
+  // for other tools; a drag commit now edits the token stream directly (see
+  // commitBranch), because re-serializing moved a source tile's leading
+  // modifiers inside a brace and changed the colours of the tiles that
+  // followed it.
   //
   // parseForest()  : tokens -> { roots, nodeByDigit, tail }  (nodeByDigit
   //                  maps a token index to the node its digit created; tail
@@ -3943,43 +3999,110 @@ globalThis.TDAI = {
     if (k === null || k === undefined) { renderCanvas(); return; }
 
     // State just AFTER the origin token executed: this is the origin
-    // polygon as the code created it (its initial direction/colour).
+    // polygon as the code created it (its initial direction/colour). The
+    // colour the code has reached at that point may differ (a colour or
+    // step instruction since the digit), so remember the live one too.
     const after = model.tokenStates[k + 1] && model.tokenStates[k + 1].poly;
     if (!after) { renderCanvas(); return; }
     const originDir = after.direction;    // active edge right after creation
     const originN = after.n;              // sides of the origin polygon
     if (!(originN >= 2)) { renderCanvas(); return; }
+    d.liveColour = liveColourAt(k + 1);
+    // The source must be a digit token (the growth that made the tile). A
+    // recoloured tile keeps its digit as its source, so this normally holds;
+    // bail out rather than splice at a non-digit.
+    if (SIDES[tokens[k]] === undefined) { renderCanvas(); return; }
 
-    // Find the origin's node in the polygon forest.
-    const forest = parseForest(tokens);
-    const originNode = forest.nodeByDigit.get(k);
-    if (!originNode) { renderCanvas(); return; }
+    // The source's leading modifier letters (the run right after its digit,
+    // before the next digit or brace) stay OUTSIDE the new brace. Turn
+    // letters among them change the direction the brace will restore on
+    // "}", so the new chunk's turns must be measured from the direction
+    // AFTER those leading turns, not from the direction right after the
+    // source's own digit.
+    const leadEnd = leadingModsEnd(k);
+    const lead = tokens.slice(k + 1, leadEnd);
+    let refDir = originDir;
+    for (const ch of lead) {
+      if (ch === ">" || ch === ".") refDir = (refDir + 1) % originN;
+      else if (ch === "<" || ch === ",") refDir = (refDir - 1 + originN) % originN;
+    }
 
     // Desired absolute edge index on the origin polygon (as displayed).
     const targetEdge = ((d.edge % originN) + originN) % originN;
 
-    // Turns to reach targetEdge from originDir, using the language's
+    // Turns to reach targetEdge from refDir, using the language's
     // convention (">" = +1 clockwise, "<" = -1). Pick the shorter way.
-    let delta = ((targetEdge - originDir) % originN + originN) % originN;
+    let delta = ((targetEdge - refDir) % originN + originN) % originN;
     const turns = delta <= originN - delta ? ">".repeat(delta) : "<".repeat(originN - delta);
 
-    // The branch carries the origin's colour/trail (already current at
-    // that point), so no colour/trail instruction is needed.
+    // The branch carries the origin's colour: the drag paints in the colour
+    // of the tile it was dragged from, so the new chunk is grown in the
+    // origin's own colour, not whatever colour the code has reached at the
+    // caret. The colour instructions to get there are added to the chunk.
+    const originColour = after.colour === undefined ? d.originPoly.colour : after.colour;
+    const liveColour = d.liveColour === undefined ? originColour : d.liveColour;
+    const mods = colourPath(liveColour, originColour).split("");
+    if (after.leaveTrail === false) mods.push("t");
+    mods.push(...turns.split(""));
     // Side count -> instruction digit: "2".."9" for 2..9 sides, "0" for 10
     // (decagon) and "1" for 11 (hendecagon) — each a single character.
     const digit = d.sides < 10 ? String(d.sides) : String(d.sides - 10);
 
-    // Graft the new node after the origin's last child and re-serialize
-    // canonically; the tree decides braced-vs-bare, and the caret is found
-    // by the serialization mark.
-    const childNode = { mods: turns.split(""), digit, children: [], digitToken: -1 };
-    originNode.children.push(childNode);
-    const mark = { node: childNode, pos: -1 };
-    tokens = serialize(forest.roots, forest.tail, mark);
-    cursor = mark.pos >= 0 ? mark.pos + 1 : tokens.length;
+    // Splice the new chunk into the token stream so the source's EXISTING
+    // continuation keeps its colour and runs first, then the new chunk runs
+    // last (e.g. 4o4b4g with a pentagon from the first square becomes
+    // 4o{4b4g}>5). The modifier letters right after the source's digit (its
+    // leading colour/turn/trail, such as the "o") stay OUTSIDE the braces:
+    // they set the colour and direction the brace restores to, so the new
+    // chunk inherits the source tile's colour. Everything that follows goes
+    // inside one brace, after which the new chunk is appended.
+    const contEnd = continuationEnd(k);
+    const rest = tokens.slice(leadEnd, contEnd);
+    const chunk = [...mods, digit];
+    const out = tokens.slice(0, k + 1).concat(lead);
+    if (rest.length) out.push("{", ...rest, "}");
+    const chunkStart = out.length;
+    out.push(...chunk);
+    out.push(...tokens.slice(contEnd));
+    tokens = out;
+    cursor = chunkStart + chunk.length;
     refresh();
     scrollCaretIntoView();
   }
+
+  // First token index after the digit at "k" that is not a modifier letter
+  // (i.e. just past the source's leading colour/turn/trail letters).
+  function leadingModsEnd(k) {
+    let i = k + 1;
+    while (i < tokens.length) {
+      const ch = tokens[i];
+      if (ch === "{" || ch === "}" || SIDES[ch] !== undefined) break;
+      i++;
+    }
+    return i;
+  }
+
+  // End (exclusive) of the source digit at "k"'s continuation: the index of
+  // the "}" that closes the brace the source sits in, or the end of the
+  // token stream when the source is on the top level.
+  function continuationEnd(k) {
+    let depth = 0;
+    for (let i = 0; i < k; i++) {
+      if (tokens[i] === "{") depth++;
+      else if (tokens[i] === "}") depth = Math.max(0, depth - 1);
+    }
+    if (depth === 0) return tokens.length;
+    let inner = 0;
+    for (let i = k + 1; i < tokens.length; i++) {
+      if (tokens[i] === "{") inner++;
+      else if (tokens[i] === "}") {
+        if (inner === 0) return i;
+        inner--;
+      }
+    }
+    return tokens.length;
+  }
+
 
   // ---- Keyboard ----------------------------------------------------
   window.addEventListener("keydown", (e) => {
@@ -4127,6 +4250,18 @@ globalThis.TDAI = {
     get pending() { return pendingBranch; },
     get error() { return model.error; },
     get scale() { return view.scale; },
+    // The current polygon at the caret (the live one a drag colours from).
+    get current() { return model && model.current ? { n: model.current.n, colour: model.current.colour } : null; },
+    // Every stored tile: side count, colour and centre (world coords).
+    tiles: () => model.set ? model.set.list().map((p) => ({
+      n: p.n, colour: p.colour,
+      centre: p.n > 2 ? p.geometry.circumcenter(p.spec.a, p.spec.b, p.n) : null,
+    })) : [],
+    // World -> screen pixels, as the canvas maps them.
+    toScreen: (x, y) => toScreen({ x, y }),
+    // The colour the live code has reached at the caret (before the next
+    // token executes), replayed from the start.
+    liveColour: () => liveColourAt(cursor),
     refresh: () => refresh(),
     // Bank panel hooks for the DOM tests.
     get bankCount() { return bankEl.children.length; },

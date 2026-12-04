@@ -104,6 +104,14 @@ type Page = {
   scale: () => number;
   /** The status line as the page last rendered it. */
   status: () => string;
+  /** The current polygon at the caret: its side count and colour index. */
+  current: () => { n: number; colour: number } | null;
+  /** Every stored tile: side count, colour and centre (world coords). */
+  tiles: () => { n: number; colour: number; centre: { x: number; y: number } | null }[];
+  /** World -> screen pixels, as the canvas maps them. */
+  toScreen: (x: number, y: number) => [number, number];
+  /** The colour the code has reached at the caret (before the next token). */
+  liveColour: () => number;
   /** Re-run the page's own refresh (as the CLI would after an action). */
   refresh: () => void;
   /** Type a single key through the page's keydown handler. */
@@ -185,6 +193,10 @@ function mountPage(): Page {
     error: () => g.TilePaint.error,
     scale: () => g.TilePaint.scale,
     status: () => els.get("status")!.textContent,
+    current: () => g.TilePaint.current,
+    tiles: () => g.TilePaint.tiles(),
+    toScreen: (x: number, y: number) => g.TilePaint.toScreen(x, y),
+    liveColour: () => g.TilePaint.liveColour(),
     refresh: () => g.TilePaint.refresh(),
     // A real KeyboardEvent leaves unset modifier/composition flags
     // undefined (falsy); mirror that rather than passing `false`.
@@ -432,7 +444,9 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     const out = code(p);
     assert.notEqual(out, "5'5'5'5'5'", "the drag added code: " + out);
     assert.ok(out.length > "5'5'5'5'5'".length, "a branch was appended: " + out);
-    assert.ok(/^5\{/.test(out), "the branch grows from the clicked pentagon: " + out);
+    // The source pentagon keeps its leading colour step outside the brace,
+    // the rest of the chain is braced, and the new chunk runs last.
+    assert.ok(/^5'\{5'5'5'5'\}/.test(out), "the branch grows from the clicked pentagon: " + out);
   });
 
   it("an empty {} is kept while the caret is between the brackets", () => {
@@ -483,6 +497,136 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.equal(p.cursor(), 4);
   });
 
+  it("dragging a tile paints in the dragged-from tile's colour, not the live colour", () => {
+    // A pentagon grows at the origin, then turns green and a second pentagon
+    // is grown from it. The caret then goes to the very START, where the
+    // live current polygon is the red seed. A drag from the green pentagon
+    // must paint green, not follow the live colour at the caret (red).
+    const p = mountPage();
+    p.key("5");
+    p.key("g");
+    p.key("5");
+    assert.equal(code(p), "5g5");
+    // The drag source: the green pentagon drawn last (the one grown by
+    // "g5", further out), on top of the earlier green one.
+    const green = p.tiles().filter((t) => t.colour === 3 && t.centre);
+    assert.ok(green.length >= 1, "a green pentagon: " + JSON.stringify(p.tiles()));
+    const src = green[green.length - 1];
+    const [dx, dy] = p.toScreen(src.centre!.x, src.centre!.y);
+    p.key("Home");
+    assert.equal(p.cursor(), 0, "the caret is before all code");
+    assert.equal(p.liveColour(), 0, "the live colour is the red seed");
+    // Drag from the green pentagon's centre, straight up.
+    p.pointer("pointermove", dx, dy);
+    p.pointer("pointerdown", dx, dy);
+    p.pointer("pointermove", dx, dy - 40);
+    p.pointer("pointerup", dx, dy - 40);
+    assert.equal(p.error(), null);
+    // The painted chunk grows from the green pentagon and stays green.
+    const added = code(p).slice(3);
+    assert.ok(added.length > 0, "a branch was appended: " + code(p));
+    assert.equal(p.current()!.colour, 3, "the new tile is green: " + code(p));
+  });
+
+  it("dragging from a tile keeps the existing chain first and appends the new chunk last", () => {
+    // The reported case: 4o4b4g (orange, blue, green squares stacked) with a
+    // pentagon dragged off the first orange square's right edge. The existing
+    // chain must keep its colours and run first, and the pentagon must be
+    // appended last in the source's colour: 4o{4b4g}>5.
+    const p = mountPage();
+    for (const ch of "4o4b4g") p.key(ch);
+    assert.equal(code(p), "4o4b4g");
+    const before = p.tiles();
+    assert.deepEqual(before.map((t) => [t.n, t.colour]), [[4, 1], [4, 5], [4, 3]],
+      "orange, blue, green squares: " + JSON.stringify(before));
+    // The first orange square is the lowest one.
+    const orange = before.filter((t) => t.colour === 1 && t.centre);
+    orange.sort((a, b) => a.centre!.y - b.centre!.y);
+    const src = orange[0];
+    const [dx, dy] = p.toScreen(src.centre!.x, src.centre!.y);
+    // Click it first so the caret sits on the source, then drag a pentagon
+    // off its right edge (centre 0.5 + 1/(2 tan(pi/5)) out).
+    p.pointer("pointerdown", dx, dy);
+    p.pointer("pointerup", dx, dy);
+    const [px, py] = p.toScreen(src.centre!.x + 0.5 + 0.688, src.centre!.y);
+    p.pointer("pointerdown", dx, dy);
+    p.pointer("pointermove", px, py);
+    p.pointer("pointerup", px, py);
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "4o{4b4g}>5");
+    // Every original tile is still there, unchanged, plus one orange pentagon.
+    const after = p.tiles();
+    assert.deepEqual(after.map((t) => [t.n, t.colour]),
+      [[4, 1], [4, 5], [4, 3], [5, 1]],
+      "existing tiles kept and an orange pentagon added: " + JSON.stringify(after));
+  });
+
+  it("a triangle dragged off a turned hexagon accounts for the hexagon's turn", () => {
+    // The reported case: a 6>6>6>6 chain, with a triangle dragged off the
+    // left edge of the FIRST hexagon. The trailing ">" between hexagons is a
+    // turn kept outside the new brace, so it is restored on "}" and the new
+    // chunk must turn from the direction AFTER it — two left turns, not one:
+    // 6>{6>6>6}<<3. A single "<" would put the triangle above the hexagon.
+    const p = mountPage();
+    for (const ch of "6.6.6.6") p.key(ch === "." ? ">" : ch);   // "." is the ">" turn
+    assert.equal(code(p), "6>6>6>6");
+    // The first hexagon is the one nearest the origin in x.
+    const hexes = p.tiles().filter((t) => t.n === 6 && t.centre);
+    hexes.sort((a, b) => Math.abs(a.centre!.x) - Math.abs(b.centre!.x));
+    const src = hexes[0];
+    const [dx, dy] = p.toScreen(src.centre!.x, src.centre!.y);
+    p.pointer("pointerdown", dx, dy);
+    p.pointer("pointerup", dx, dy);
+    // Drag a triangle off the left edge: centre 0.866 + 1/(2 sin(pi/3)) out.
+    const [px, py] = p.toScreen(src.centre!.x - 0.866 - 0.5774, src.centre!.y);
+    p.pointer("pointerdown", dx, dy);
+    p.pointer("pointermove", px, py);
+    p.pointer("pointerup", px, py);
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "6>{6>6>6}<<3");
+    // The new triangle sits to the LEFT of the source hexagon.
+    const tri = p.tiles().find((t) => t.n === 3 && t.centre);
+    assert.ok(tri, "a triangle was added: " + JSON.stringify(p.tiles()));
+    assert.ok(tri!.centre!.x < src.centre!.x && Math.abs(tri!.centre!.y - src.centre!.y) < 0.9,
+      "the triangle is on the source's left: " + JSON.stringify(tri!.centre));
+  });
+
+  it("dragging from a tile inside braces keeps the outer code intact", () => {
+    // The source square sits inside a braced branch. The new chunk is
+    // appended after the source's continuation, nested inside that branch,
+    // and the code outside must not move or change.
+    const p = mountPage();
+    p.key("4");
+    p.key("b");
+    p.key("{");     // inserts "{}" with the caret between them
+    p.key("4");
+    p.key("g");
+    assert.equal(code(p), "4b{4g}");
+    const before = p.tiles().map((t) => [t.n, t.colour]);
+    // The green square is the one inside the brace (higher up).
+    const green = p.tiles().filter((t) => t.colour === 3 && t.centre);
+    green.sort((a, b) => a.centre!.y - b.centre!.y);
+    const src = green[0];
+    const [dx, dy] = p.toScreen(src.centre!.x, src.centre!.y);
+    p.pointer("pointerdown", dx, dy);
+    p.pointer("pointerup", dx, dy);
+    const [px, py] = p.toScreen(src.centre!.x + 0.5 + 0.688, src.centre!.y);
+    p.pointer("pointerdown", dx, dy);
+    p.pointer("pointermove", px, py);
+    p.pointer("pointerup", px, py);
+    assert.equal(p.error(), null);
+    // The outer "4b" is untouched and the brace still opens right after it.
+    assert.ok(code(p).startsWith("4b{"), "outer code intact: " + code(p));
+    // The two original tiles survive; a green pentagon is added.
+    const after = p.tiles().map((t) => [t.n, t.colour]);
+    for (const t of before) {
+      assert.ok(after.some((u) => u[0] === t[0] && u[1] === t[1]),
+        "original tile " + JSON.stringify(t) + " kept: " + JSON.stringify(after));
+    }
+    assert.ok(after.some((u) => u[0] === 5 && u[1] === 3),
+      "a green pentagon was added: " + JSON.stringify(after));
+  });
+
   it("dragging a tile commits the painted polygon to the code", () => {
     const p = mountPage();
     p.key("4");
@@ -515,7 +659,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     p.pointer("pointerup", cx, sy - 0.7071 * px);
     assert.equal(p.error(), null);
     assert.ok(p.tokens().length > 0, "the first tile was committed: " + code(p));
-    assert.ok(/^2>?\d/.test(code(p)), "the seed branch was written: " + code(p));
+    assert.ok(/^2>?r?\d/.test(code(p)), "the seed branch was written: " + code(p));
   });
 
   it("the paint surface is a full-stage overlay above the canvas", () => {
@@ -544,8 +688,10 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     p.pointer("pointermove", cx, cy - 0.7071 * px);
     p.pointer("pointerup", cx, cy - 0.7071 * px);
     assert.equal(p.error(), null);
-    assert.equal(code(p), "24");
-    assert.equal(p.cursor(), 2);
+    // The first tile takes the seed line's colour; the line is the default
+    // red, which is written explicitly as "r" before the digit.
+    assert.equal(code(p), "2r4");
+    assert.equal(p.cursor(), 3);
   });
 
   it("dragging below the seed line turns the line round first", () => {
@@ -558,7 +704,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     p.pointer("pointermove", cx, cy + 0.7071 * px);
     p.pointer("pointerup", cx, cy + 0.7071 * px);
     assert.equal(p.error(), null);
-    assert.equal(code(p), "2>4");
+    assert.equal(code(p), "2>r4");
   });
 
   it("a short reach from the seed line makes a triangle", () => {
@@ -571,7 +717,27 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     p.pointer("pointermove", cx, cy - 0.5 * px);
     p.pointer("pointerup", cx, cy - 0.5 * px);
     assert.equal(p.error(), null);
-    assert.equal(code(p), "23");
+    assert.equal(code(p), "2r3");
+  });
+
+  it("a first tile dragged from a blue seed line is painted blue", () => {
+    // A colour set while the seed line is current colours the line itself;
+    // the first tile painted from it must carry that colour. The seed line
+    // leaves no trail, so "b" recolours it in place and the blue square
+    // follows as a distinct chunk from the blue line.
+    const p = mountPage();
+    p.key("b");
+    assert.equal(code(p), "b");
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    p.pointer("pointermove", cx + 0.2 * 60, cy);
+    const px = scaleOf(p);
+    p.pointer("pointerdown", cx, cy - 0.2 * px);
+    p.pointer("pointermove", cx, cy - 0.7071 * px);
+    p.pointer("pointerup", cx, cy - 0.7071 * px);
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "2r4b");
+    assert.equal(p.current()!.colour, 5, "the first tile is blue: " + code(p));
   });
 
   it("a drag from empty space appends the seed branch to existing code", () => {
@@ -590,7 +756,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     p.pointer("pointerup", sx, sy - 0.7071 * px);
     assert.equal(p.error(), null);
     // The seed branch goes first, the existing square follows as a sibling.
-    assert.ok(/^2>?\d/.test(code(p)), "the seed branch was written first: " + code(p));
+    assert.ok(/^2>?r?\d/.test(code(p)), "the seed branch was written first: " + code(p));
     assert.ok(code(p).endsWith("4"), "the existing square is still there: " + code(p));
   });
 
