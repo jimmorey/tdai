@@ -1197,13 +1197,61 @@ const pageBodyRest = `
     if (open && expertScript.focus) expertScript.focus();
   }
 
+  // The library's bank operands are upper-case A-Z, but typing Shift for
+  // every label is a nuisance. Bank labels are contextual: a letter is a bank
+  // only in an operand slot (after v, x, s, |, /, the two after m/f, the two
+  // after ?'s test, and the one after +'s count). There a lower-case letter
+  // is taken as its upper-case bank; everywhere else (colours, digits, the
+  // "t" test, block text) it is left exactly as typed. [...] blocks are
+  // copied verbatim.
+  function normalizeExpertBanks(src) {
+    const out = [];
+    let i = 0;
+    // Copy a [ ... ] block whole (depth-aware), or a single character.
+    const skipBlock = (j) => {
+      let d = 0;
+      for (; j < src.length; j++) {
+        if (src[j] === "[") d++;
+        else if (src[j] === "]" && --d === 0) return j + 1;
+      }
+      return src.length;
+    };
+    // One operand: a [block] verbatim, or a single letter as a bank.
+    const operand = () => {
+      if (src[i] === "[") { const e = skipBlock(i); for (; i < e; i++) out.push(src[i]); return; }
+      const ch = src[i];
+      if (ch === undefined) return;
+      out.push(/[a-z]/i.test(ch) ? ch.toUpperCase() : ch);
+      i++;
+    };
+    // One plain character, unchanged (a + count, or a ? test).
+    const plain = () => {
+      if (src[i] === "[") { const e = skipBlock(i); for (; i < e; i++) out.push(src[i]); return; }
+      if (src[i] !== undefined) { out.push(src[i]); i++; }
+    };
+    while (i < src.length) {
+      const ch = src[i];
+      if (ch === "[") { const e = skipBlock(i); for (; i < e; i++) out.push(src[i]); continue; }
+      out.push(ch); i++;
+      if (ch === "v" || ch === "x" || ch === "s") { operand(); }
+      else if (ch === "+") { plain(); operand(); }
+      else if (ch === "m" || ch === "f") { operand(); operand(); }
+      else if (ch === "|" || ch === "/") { operand(); }
+      else if (ch === "?") { plain(); operand(); operand(); }
+    }
+    return out.join("");
+  }
+
   function runExpert() {
     expertError.hidden = true;
     expertError.textContent = "";
     let history;
+    // Lower-case bank labels in operand slots become upper-case (vg -> vG).
+    const script = normalizeExpertBanks(expertScript.value);
+    expertScript.value = script;
     try {
       const set = new T.PolygonSet(new T.EuclideanGeometry());
-      const r = T.execute(T.defaultCurrent(), expertScript.value, set);
+      const r = T.execute(T.defaultCurrent(), script, set);
       history = r.history;
     } catch (err) {
       expertError.textContent = "ERROR: " + (err && err.message ? err.message : String(err));
@@ -2255,6 +2303,8 @@ const pageBodyRest = `
     // token executes), replayed from the start.
     liveColour: () => liveColourAt(cursor),
     refresh: () => refresh(),
+    // Expert-panel helpers for the DOM tests.
+    normalizeExpertBanks: (s) => normalizeExpertBanks(s),
     // Bank panel hooks for the DOM tests.
     get bankCount() { return bankEl.children.length; },
     bankTitle: (L) => bankSlots[LETTERS.indexOf(L)].wrap.title,

@@ -1163,4 +1163,51 @@ describe("TilePaint page: expert panel (full language input)", () => {
     p.win.dispatchEvent({ type: "keydown", key: "4", target: p.expertScript, preventDefault() {} });
     assert.equal(code(p), "", "the code editor took nothing");
   });
+
+  it("lower-case bank labels are understood contextually", () => {
+    const g_ = globalThis as any;
+    const norm = g_.TilePaint.normalizeExpertBanks;
+    // v, x, s take one bank; |, / one; m, f two; + a count then a bank;
+    // ? a test then two banks.
+    assert.equal(norm("vg"), "vG");
+    assert.equal(norm("xg"), "xG");
+    assert.equal(norm("mxy"), "mXY");
+    assert.equal(norm("fxy"), "fXY");
+    assert.equal(norm("|a"), "|A");
+    assert.equal(norm("/b"), "/B");
+    assert.equal(norm("+3a"), "+3A");
+    assert.equal(norm("+cb"), "+cB", "a lower-case repeat count is a base-36 digit, not a bank");
+    assert.equal(norm("?gxy"), "?gXY", "? keeps its colour test, banks upper-case");
+    assert.equal(norm("?txy"), "?tXY");
+    // Real instructions are untouched: colours, digits, turns, steps.
+    assert.equal(norm("4o5p g"), "4o5p g", "a bare colour stays lower-case");
+    assert.equal(norm("4g>5'6\""), "4g>5'6\"");
+    // A block is copied verbatim, and its text is not treated as operands.
+    assert.equal(norm("v[4g]"), "v[4g]", "a block in operand position is copied as-is");
+    assert.equal(norm("sA[vg]"), "sA[vg]", "stored text is literal");
+    // s takes a bank then a block.
+    assert.equal(norm("sa[4o]"), "sA[4o]");
+  });
+
+  it("the expert panel runs a script with lower-case bank labels", () => {
+    const p = mountPage();
+    const g_ = globalThis as any;
+    g_.TDAI.bank[0] = "5p";        // bank A
+    p.expertToggle.dispatchEvent({ type: "click" });
+    p.expertScript.value = "4ova";  // lower-case "a" means bank A
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "4o5p", "bank A ran: " + code(p));
+    assert.equal(p.expertError.hidden, true);
+  });
+
+  it("lower-case letters elsewhere are not treated as banks", () => {
+    const p = mountPage();
+    p.expertToggle.dispatchEvent({ type: "click" });
+    // "g" is a colour here, not bank G; "b" a colour; both must stay.
+    p.expertScript.value = "4g4b";
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "4g4b");
+  });
 });
