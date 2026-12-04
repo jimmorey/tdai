@@ -18,6 +18,7 @@ class StubEl {
   textContent = "";
   title = "";
   type = "";
+  hidden = false;
   style: Record<string, string> = {};
   children: StubEl[] = [];
   listeners = new Map<string, Listener[]>();
@@ -96,6 +97,11 @@ type Page = {
   canvas: StubEl;
   toolbar: StubEl;
   clearBtn: StubEl;
+  expertToggle: StubEl;
+  expertPanel: StubEl;
+  expertRun: StubEl;
+  expertScript: StubEl;
+  expertError: StubEl;
   tokens: () => string[];
   cursor: () => number;
   pending: () => unknown;
@@ -129,6 +135,8 @@ function mountPage(): Page {
   for (const id of [
     "canvas", "stage", "code", "codewrap", "status", "empty-note", "readout",
     "toolbar", "banks", "pending-bank",
+    "right-head", "expert-toggle", "expert-panel", "expert-head", "expert-run",
+    "expert-script", "expert-error",
   ]) {
     els.set(id, new StubEl(id));
   }
@@ -189,6 +197,11 @@ function mountPage(): Page {
     canvas: els.get("canvas")!,
     toolbar: els.get("toolbar")!,
     get clearBtn() { return clearBtn(); },
+    expertToggle: els.get("expert-toggle")!,
+    expertPanel: els.get("expert-panel")!,
+    expertRun: els.get("expert-run")!,
+    expertScript: els.get("expert-script")!,
+    expertError: els.get("expert-error")!,
     tokens: () => [...g.TilePaint.tokens],
     cursor: () => g.TilePaint.cursor,
     pending: () => g.TilePaint.pending,
@@ -1075,5 +1088,79 @@ describe("TilePaint page: lowercase bank letters are accepted (xa = xA)", () => 
     assert.equal(plus, v, "+1B and vB must match (uppercase)");
     assert.equal(build("plus", true), build("v", true), "+1b and vb must match (lowercase)");
     assert.equal(build("plus", true), plus, "lowercase matches uppercase");
+  });
+});
+
+describe("TilePaint page: expert panel (full language input)", () => {
+  it("the expert button toggles the panel open and closed", () => {
+    const p = mountPage();
+    assert.equal(p.expertPanel.classList.contains("is-open"), false, "closed at first");
+    p.expertToggle.dispatchEvent({ type: "click" });
+    assert.equal(p.expertPanel.classList.contains("is-open"), true, "open after a click");
+    assert.equal(p.expertToggle.classList.contains("is-on"), true, "the button reads on");
+    p.expertToggle.dispatchEvent({ type: "click" });
+    assert.equal(p.expertPanel.classList.contains("is-open"), false, "closed again");
+  });
+
+  it("running a full script shows only the single-character instructions it ran", () => {
+    const p = mountPage();
+    const g_ = globalThis as any;
+    g_.TDAI.bank[0] = "5p";      // bank A holds a pentagon program
+    p.expertToggle.dispatchEvent({ type: "click" });
+    // "vA" runs bank A inline: the executed instructions must be the expanded
+    // "5p", never the operator.
+    p.expertScript.value = "4ovA";
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(p.error(), null);
+    assert.equal(code(p), "4o5p", "the history, not the operator");
+    assert.ok(!code(p).includes("v"), "no bank operator in the instructions");
+    // The canvas reflects the run: two tiles (an orange square and a pentagon).
+    assert.equal(p.tiles().length, 2);
+  });
+
+  it("running the expert script updates the banks it changed", () => {
+    const p = mountPage();
+    const g_ = globalThis as any;
+    g_.TDAI.bank[0] = "";
+    p.expertToggle.dispatchEvent({ type: "click" });
+    // "4o5p" stored into bank A by the run (xA), so bank A holds it afterwards.
+    p.expertScript.value = "4o5pxAvA";
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(g_.TDAI.bank[0], "4o5p", "the bank was updated by the run");
+    // Its preview is re-synced (not marked unused).
+    assert.equal(g_.TilePaint.bankUnused("A"), false, "bank A is shown as filled");
+  });
+
+  it("a bad expert script shows an error and leaves the instructions alone", () => {
+    const p = mountPage();
+    p.key("4");
+    assert.equal(code(p), "4");
+    p.expertToggle.dispatchEvent({ type: "click" });
+    p.expertScript.value = "4{";
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(p.expertError.hidden, false, "the error line is shown");
+    assert.match(p.expertError.textContent, /unmatched '\{'/);
+    assert.equal(code(p), "4", "the existing instructions are untouched");
+  });
+
+  it("Ctrl+Enter in the expert textarea runs the script", () => {
+    const p = mountPage();
+    p.expertToggle.dispatchEvent({ type: "click" });
+    p.expertScript.value = "4o5p";
+    let prevented = false;
+    p.expertScript.dispatchEvent({
+      type: "keydown", key: "Enter", ctrlKey: true,
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, true, "the newline is suppressed");
+    assert.equal(code(p), "4o5p");
+  });
+
+  it("typing in the expert textarea does not drive the code editor", () => {
+    const p = mountPage();
+    p.expertToggle.dispatchEvent({ type: "click" });
+    // A key from the textarea bubbles to window but must be ignored there.
+    p.win.dispatchEvent({ type: "keydown", key: "4", target: p.expertScript, preventDefault() {} });
+    assert.equal(code(p), "", "the code editor took nothing");
   });
 });

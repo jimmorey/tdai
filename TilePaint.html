@@ -136,7 +136,15 @@
   #right-head {
     padding: 8px 14px 6px; font-size: 11px; letter-spacing: .08em;
     text-transform: uppercase; color: var(--muted);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
+  #expert-toggle {
+    font: inherit; font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+    padding: 2px 8px; border: 1px solid #cbd5e1; border-radius: 6px;
+    background: #fff; color: #334155; cursor: pointer;
+  }
+  #expert-toggle:hover { background: #f1f5f9; }
+  #expert-toggle.is-on { background: var(--accent); border-color: var(--accent); color: #fff; }
   #codewrap { flex: 1; overflow: auto; background: var(--code-bg); }
   #code {
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -164,6 +172,37 @@
 
   #bigbar { padding: 6px 14px; border-top: 1px solid #e5e7eb; font-size: 12px; color: var(--muted); }
   #readout { font-family: ui-monospace, monospace; }
+  /* Expert panel: the bottom third of the right side. Hidden until the
+     expert button is toggled on. Its own textarea takes the full tileDrive
+     language; Run replaces the executed instructions with the run's
+     single-character history and updates the banks. */
+  #expert-panel {
+    flex: 0 0 33%; min-height: 0; display: none; flex-direction: column;
+    border-top: 2px solid #d1d5db; background: var(--panel);
+  }
+  #expert-panel.is-open { display: flex; }
+  #expert-head {
+    padding: 6px 14px 4px; font-size: 11px; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--muted);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  #expert-run {
+    font: inherit; font-size: 11px; font-weight: 600; letter-spacing: .04em;
+    padding: 3px 12px; border: 0; border-radius: 6px;
+    background: var(--accent); color: #fff; cursor: pointer;
+  }
+  #expert-run:hover { background: #be123c; }
+  #expert-script {
+    flex: 1; min-height: 0; margin: 0 10px 10px; padding: 8px 10px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.5; resize: none;
+    border: 1px solid #d1d5db; border-radius: 6px; background: var(--code-bg);
+    color: var(--ink); white-space: pre; overflow: auto;
+  }
+  #expert-script:focus { outline: none; border-color: var(--accent); }
+  #expert-error { padding: 0 14px 6px; font-size: 12px; color: #b00020; font-weight: 600;
+    font-family: ui-monospace, monospace; }
+  #expert-error[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -178,10 +217,21 @@
   </div>
 </div>
 <div id="right">
-  <div id="right-head">code &mdash; executed instructions</div>
+  <div id="right-head">
+    <span>code &mdash; executed instructions</span>
+    <button id="expert-toggle" type="button" title="show the expert input">expert</button>
+  </div>
   <div id="codewrap"><div id="code"></div></div>
   <div id="bigbar">
     <span id="readout"></span>
+  </div>
+  <div id="expert-panel">
+    <div id="expert-head">
+      <span>expert input</span>
+      <button id="expert-run" type="button" title="run this script (ctrl+enter)">run</button>
+    </div>
+    <div id="expert-error" hidden></div>
+    <textarea id="expert-script" spellcheck="false" placeholder="type a full tileDrive script..."></textarea>
   </div>
 </div>
 <script>
@@ -3240,6 +3290,59 @@ globalThis.TDAI = {
     refresh();
   }
 
+  // ---- Expert panel -------------------------------------------------
+  // A full-language input, like TDTest's. Running it executes the whole
+  // tileDrive language (including bank operators) on a fresh set; the run's
+  // single-character HISTORY becomes the code shown as the "executed
+  // instructions", so the canvas and the code panel both reflect the new
+  // result. The banks are NOT reset first: any changes the script made to
+  // them (xL stores, etc.) stick, and the bank previews are re-synced.
+  const expertToggle = document.getElementById("expert-toggle");
+  const expertPanel = document.getElementById("expert-panel");
+  const expertRun = document.getElementById("expert-run");
+  const expertScript = document.getElementById("expert-script");
+  const expertError = document.getElementById("expert-error");
+
+  function toggleExpert() {
+    const open = !expertPanel.classList.contains("is-open");
+    expertPanel.classList.toggle("is-open", open);
+    expertToggle.classList.toggle("is-on", open);
+    if (open && expertScript.focus) expertScript.focus();
+  }
+
+  function runExpert() {
+    expertError.hidden = true;
+    expertError.textContent = "";
+    let history;
+    try {
+      const set = new T.PolygonSet(new T.EuclideanGeometry());
+      const r = T.execute(T.defaultCurrent(), expertScript.value, set);
+      history = r.history;
+    } catch (err) {
+      expertError.textContent = "ERROR: " + (err && err.message ? err.message : String(err));
+      expertError.hidden = false;
+      return;
+    }
+    // The history is the instructions that actually ran, as single
+    // characters, so it is exactly what the page's code panel shows and the
+    // canvas re-renders to the same result.
+    tokens = simpleTokens(history);
+    cursor = tokens.length;
+    pendingBranch = null;
+    refresh();
+    scrollCaretIntoView();
+  }
+
+  expertToggle.addEventListener("click", () => toggleExpert());
+  expertRun.addEventListener("click", () => runExpert());
+  expertScript.addEventListener("keydown", (e) => {
+    // Ctrl/Cmd+Enter runs, like TDTest's editor.
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      runExpert();
+    }
+  });
+
   function insertSiblings(chars) {
     tokens.splice(cursor, 0, ...chars);
     cursor += chars.length;
@@ -4104,6 +4207,10 @@ globalThis.TDAI = {
 
   // ---- Keyboard ----------------------------------------------------
   window.addEventListener("keydown", (e) => {
+    // Keys typed in the expert textarea (or any text field) belong to that
+    // field, not the code editor.
+    const t = e.target;
+    if (t === expertScript || (t && t.tagName === "TEXTAREA")) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.isComposing) return;
     const k = e.key;
