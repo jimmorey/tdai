@@ -15,6 +15,32 @@
   }
   /* ---- canvas side ---- */
   #left { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+  /* North bank strip: 26 mini canvases (A-Z), horizontally scrollable. */
+  #banks {
+    flex: 0 0 auto; display: flex; align-items: flex-end; gap: 6px;
+    padding: 6px 10px; min-height: 70px; overflow-x: auto; overflow-y: hidden;
+    background: #f8fafc; border-bottom: 2px solid #d1d5db;
+    scrollbar-gutter: stable;
+  }
+  .bank {
+    flex: 0 0 auto; display: flex; flex-direction: column; align-items: stretch;
+    gap: 3px; transition: opacity .12s;
+  }
+  .bank.unused { opacity: .55; }
+  .bank.unused:hover { opacity: 1; }
+  .bank canvas {
+    display: block; border: 1px solid #cbd5e1; border-radius: 5px;
+    background: #fdfaf1; cursor: pointer;
+  }
+  .bank.unused canvas { width: 30px; height: 18px; }
+  .bank:not(.unused) canvas { width: 64px; height: 44px; }
+  .bank canvas:hover { border-color: #e11d48; }
+  .bank-x {
+    font: inherit; font-size: 10px; line-height: 1; font-weight: 700;
+    padding: 2px 0; border: 1px solid #cbd5e1; border-radius: 4px;
+    background: #fff; color: #b91c1c; cursor: pointer;
+  }
+  .bank-x:hover { background: #fee2e2; border-color: #fca5a5; }
   /* The status line is hidden, so pad the foot like the old bar did (4px +
      a 12px line + 4px) to keep the hint and palette where they were. */
   #stage { position: relative; flex: 1; overflow: hidden; padding-bottom: 24px; }
@@ -37,6 +63,21 @@
     touch-action: none; user-select: none; -webkit-user-select: none;
   }
   #drag-layer.grabbing { cursor: grabbing; }
+  /* Floating prompt for a pending x/v awaiting a bank letter. */
+  #pending-bank {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    z-index: 9; display: flex; align-items: baseline; gap: 8px;
+    padding: 10px 16px; border-radius: 12px; border: 1px solid #cbd5e1;
+    background: rgba(255,255,255,0.97); box-shadow: 0 6px 24px rgba(17,24,39,0.22);
+    font-family: ui-monospace, monospace; user-select: none;
+  }
+  #pending-bank[hidden] { display: none; }
+  #pending-bank .pb-key {
+    font-size: 26px; font-weight: 800; color: var(--accent); line-height: 1;
+  }
+  #pending-bank .pb-hint {
+    font-size: 12px; color: var(--muted); letter-spacing: .02em;
+  }
   /* Floating instruction palette over the canvas (replaces the old help bar). */
   #toolbar {
     position: absolute; top: 10px; right: 12px; z-index: 6;
@@ -136,9 +177,11 @@
 </head>
 <body>
 <div id="left">
+  <div id="banks"></div>
   <div id="stage">
     <canvas id="canvas"></canvas>
     <div id="toolbar"></div>
+    <div id="pending-bank" hidden></div>
     <div id="empty-note">click a tile to jump to its code · drag a tile to paint a branch · drag empty space to start</div>
     <div id="status"></div>
   </div>
@@ -2392,10 +2435,291 @@ globalThis.TDAI = {
   // brackets. While the caret is between them the pair stays.
   let pendingBranch = null; // { open: index of "{" } while the pair is empty
 
+  // ---- Bank panel --------------------------------------------------
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const bankEl = document.getElementById("banks");
+  const bankSlots = [];   // { letter, wrap, canvas, ctx, button }
+
+  // Refresh every bank preview from the library's bank table (the page
+  // writes each bank's plain program there when its xL button is used).
+  function syncBanks() {
+    for (let i = 0; i < 26; i++) {
+      const slot = bankSlots[i];
+      drawBankPreview(slot, T.bank[i] || "");
+    }
+  }
+
+  // Frame a world bbox (plus the origin seed) into the mini canvas and run
+  // fn with a scale / offset mapper, like the main canvas' framing.
+  function withBankView(slot, boxes, fn) {
+    const cv = slot.canvas, g = slot.ctx;
+    const dpr = window.devicePixelRatio || 1;
+    const unused = slot.wrap.classList.contains("unused");
+    const wCss = unused ? 30 : 64;
+    const hCss = unused ? 18 : 44;
+    if (cv.width !== Math.round(wCss * dpr) || cv.height !== Math.round(hCss * dpr)) {
+      cv.width = Math.round(wCss * dpr); cv.height = Math.round(hCss * dpr);
+      cv.style.width = wCss + "px"; cv.style.height = hCss + "px";
+    }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, wCss, hCss);
+    const list = boxes.concat([{ minX: -0.5, minY: -0.5, maxX: 0.5, maxY: 0.5 }]);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const b of list) {
+      minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
+      maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
+    }
+    if (!isFinite(minX)) { minX = -0.5; maxX = 0.5; minY = -0.5; maxY = 0.5; }
+    const pad = 4;
+    const spanX = Math.max(1e-6, maxX - minX), spanY = Math.max(1e-6, maxY - minY);
+    const scale = Math.min((wCss - 2 * pad) / spanX, (hCss - 2 * pad) / spanY);
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    const ox = wCss / 2, oy = hCss / 2;
+    const toPx = (p) => [ox + (p.x - cx) * scale, oy - (p.y - cy) * scale];
+    fn({ g, toPx });
+  }
+
+  function drawBankPreview(slot, content) {
+    const wrap = slot.wrap;
+    const empty = !content;
+    wrap.classList.toggle("unused", empty);
+    if (empty) {
+      // Unused banks keep an extremely small, blank canvas.
+      withBankView(slot, [], () => {});
+      wrap.title = "bank " + slot.letter + " (empty)";
+      return;
+    }
+    // The mini canvas previews the bank as the plain program "vL" would
+    // append, framed by its own extents.
+    let set = null, err = null;
+    try {
+      set = new T.PolygonSet(new T.EuclideanGeometry());
+      T.execute(T.defaultCurrent(), simpleTokens(content).join(""), set);
+    } catch (e) { err = e; }
+    if (err) {
+      // A broken bank: show the error as a tiny red dot, no preview.
+      withBankView(slot, [], ({ g }) => {
+        g.fillStyle = "#ef4444";
+        g.beginPath(); g.arc(32, 22, 3.5, 0, Math.PI * 2); g.fill();
+      });
+      wrap.title = "bank " + slot.letter + ": " + (err.message || err);
+      return;
+    }
+    const polys = [...set];
+    const boxes = polys.map((p) => p.bbox);
+    withBankView(slot, boxes, ({ g, toPx }) => {
+      for (const poly of polys) {
+        const vs = poly.vertices.map(toPx);
+        g.beginPath();
+        g.moveTo(vs[0][0], vs[0][1]);
+        for (let k = 1; k < vs.length; k++) g.lineTo(vs[k][0], vs[k][1]);
+        if (poly.n > 2) g.closePath();
+        const col = cssColour(poly.colour);
+        if (poly.n === 2) {
+          g.strokeStyle = col; g.lineWidth = 1; g.stroke();
+        } else {
+          g.fillStyle = col; g.fill();
+          g.strokeStyle = "rgba(0,0,0,0.3)"; g.lineWidth = 0.75; g.stroke();
+        }
+      }
+    });
+    wrap.title = "bank " + slot.letter + ": " + content + " — click to run it here";
+  }
+
+  // The simple-language tokens the editor understands and shows (the code
+  // panel only renders these). A bank's stored program is copied into the
+  // editor as these plain instructions — never as x/v.
+  function simpleTokens(chars) {
+    return [...chars].filter((c) => SINGLE.has(c));
+  }
+
+  // "xL" button: store the program that is currently on the canvas into
+  // bank L, then clear the editor. This is exactly what "xL" does (copy the
+  // executed string to the bank, erase the set), but nothing is left in the
+  // editor — so no "x" instruction is ever shown.
+  function copyToBank(L) {
+    // Fill the bank with the program currently on the canvas (which is
+    // exactly the simple instructions in the editor), then clear the editor
+    // — the same end state "xL" produces, with no "x" left behind.
+    T.bank[L.charCodeAt(0) - 65] = tokens.join("");
+    clearCode();
+    syncBanks();
+    scrollCaretIntoView();
+  }
+
+  // Clicking a mini canvas runs "vL": its program is inlined as plain
+  // instructions, so the canvas shows the result and the code panel lists
+  // exactly those instructions (and no "v").
+  function runBank(L) {
+    const chars = expandBankOperator("v" + L);
+    if (!chars || !chars.length) { syncBanks(); return; }
+    insertTokens(chars);
+    scrollCaretIntoView();
+    syncBanks();
+  }
+
+  // ---- Pending bank command (keyboard) -----------------------------
+  // The bank operators begin with a letter that is not a code token:
+  //   x <L>        store the code into bank L and clear (copyToBank)
+  //   v <L>        run bank L's program inline (runBank)
+  //   / <L>        backup: run bank L reversed               -> inline
+  //   | <L>        mirror: run bank L mirrored              -> inline
+  //   + <N><L>     repeat bank L N (base-36) times          -> inline
+  //   m <R><S>     mix banks R and S                        -> inline
+  //   f <R><S>     format bank R by bank S                  -> inline
+  // Only an operator's RESULT is added to the code (as plain instructions);
+  // the operator itself never appears in the executed instructions.
+  // The prompt shows the command so far and waits for the next operand
+  // character. Esc, Delete or Backspace cancels at any point.
+  const pendingEl = document.getElementById("pending-bank");
+  let pendingBank = null; // { cmd, parts: [] } while waiting for operands
+
+  // What character the next slot expects, and a short hint for it.
+  // Bank letters accept either case (context makes the slot unambiguous), so
+  // "xa" and "xA" both name bank A.
+  const LETTER_SLOT = { re: /^[A-Z]$/i, hint: "bank letter A-Z" };
+  const BASE36_SLOT = { re: /^[0-9a-z]$/i, hint: "repeat count 0-9/a-z" };
+  function slotFor(cmd, parts) {
+    if (cmd === "+") return parts.length === 0 ? BASE36_SLOT : LETTER_SLOT;
+    if (cmd === "m" || cmd === "f") return LETTER_SLOT; // two letters
+    return LETTER_SLOT; // x, v, /, |
+  }
+
+  // How many operand characters this command needs before it runs.
+  function operandCount(cmd) {
+    if (cmd === "+") return 2;
+    if (cmd === "m" || cmd === "f") return 2;
+    return 1;
+  }
+
+  function renderPendingBank() {
+    const cmd = pendingBank.cmd;
+    const typed = pendingBank.parts.join("");
+    const slot = slotFor(cmd, pendingBank.parts);
+    pendingEl.innerHTML = "";
+    const key = document.createElement("span");
+    key.className = "pb-key";
+    key.textContent = cmd + typed;
+    const hint = document.createElement("span");
+    hint.className = "pb-hint";
+    hint.textContent = slot.hint + "  ·  esc cancels";
+    pendingEl.appendChild(key);
+    pendingEl.appendChild(hint);
+    pendingEl.hidden = false;
+  }
+
+  function showPendingBank(cmd) {
+    pendingBank = { cmd, parts: [] };
+    renderPendingBank();
+  }
+
+  function cancelPendingBank() {
+    pendingBank = null;
+    pendingEl.hidden = true;
+    pendingEl.innerHTML = "";
+  }
+
+  // Expand a bank operator (or a bare "vL") into the plain program it would
+  // splice in, by asking the library's executor for the run's history. The
+  // history is exactly the instructions that ran, so the result can be
+  // inlined as ordinary code (no operator ever enters the editor).
+  //
+  // The page's editor treats "," and "." as turns "<" and ">" (see
+  // interpret()), but the library's execute() only knows "<" and ">". A bank
+  // may therefore hold "," / "." — normalise those in a temporary copy of the
+  // bank table so every operator (v, +, m, f, /, |) expands identically.
+  function expandBankOperator(opText) {
+    const saved = T.bank.slice();
+    try {
+      for (let i = 0; i < T.bank.length; i++) {
+        if (typeof T.bank[i] === "string") T.bank[i] = T.bank[i].replace(/,/g, "<").replace(/\./g, ">");
+      }
+      const set = new T.PolygonSet(new T.EuclideanGeometry());
+      const r = T.execute(T.defaultCurrent(new T.EuclideanGeometry()), opText, set);
+      return simpleTokens(r.history);
+    } catch (e) {
+      return null;
+    } finally {
+      for (let i = 0; i < T.bank.length; i++) T.bank[i] = saved[i];
+    }
+  }
+
+  // Run a completed bank command. x copies; everything else inlines its
+  // expanded result as plain instructions.
+  function runBankCommand(cmd, operand) {
+    if (cmd === "x") { copyToBank(operand); return; }
+    if (cmd === "v") { runBank(operand); return; }
+    const chars = expandBankOperator(cmd + operand);
+    if (!chars || !chars.length) { syncBanks(); return; }
+    insertTokens(chars);
+    scrollCaretIntoView();
+    syncBanks();
+  }
+
+  // Feed a key to the prompt. Returns true always (a key while the prompt is
+  // open is always consumed, so nothing leaks into the code).
+  function pendingBankKey(k, code) {
+    if (!pendingBank) return false;
+    if (k === "Escape" || k === "Esc" || k === "Delete" || k === "Backspace") {
+      cancelPendingBank();
+      refresh();
+      scrollCaretIntoView();
+      return true;
+    }
+    // Normalise the pressed character: prefer the physical key code so
+    // shifted punctuation and letter keys are read reliably.
+    let ch = "";
+    if (k && k.length === 1) ch = k;
+    else if (code && /^Key[A-Z]$/.test(code)) ch = code.slice(3);
+    else if (code === "Digit0" || code === "Digit1" || code === "Digit2" || code === "Digit3" ||
+             code === "Digit4" || code === "Digit5" || code === "Digit6" || code === "Digit7" ||
+             code === "Digit8" || code === "Digit9") ch = code.slice(5);
+
+    const slot = slotFor(pendingBank.cmd, pendingBank.parts);
+    if (ch && slot.re.test(ch)) {
+      // Bank letters are upper-case; the "+N" count keeps its case (a-z are
+      // valid base-36 digits and the executor reads them case-insensitively).
+      pendingBank.parts.push(slot === LETTER_SLOT ? ch.toUpperCase() : ch);
+      if (pendingBank.parts.length >= operandCount(pendingBank.cmd)) {
+        const cmd = pendingBank.cmd;
+        const operand = pendingBank.parts.join("");
+        cancelPendingBank();
+        runBankCommand(cmd, operand);
+      } else {
+        renderPendingBank();
+      }
+    }
+    return true;
+  }
+
+  function buildBanks() {
+    for (let i = 0; i < 26; i++) {
+      const L = LETTERS[i];
+      const wrap = document.createElement("div");
+      wrap.className = "bank unused";
+      const cv = document.createElement("canvas");
+      const button = document.createElement("button");
+      button.className = "bank-x";
+      button.textContent = "x" + L;
+      button.title = "store the code into bank " + L + " (x" + L + ")";
+      wrap.appendChild(cv);
+      wrap.appendChild(button);
+      bankEl.appendChild(wrap);
+      const slot = { letter: L, wrap, canvas: cv, ctx: cv.getContext("2d") };
+      bankSlots.push(slot);
+      cv.addEventListener("click", () => runBank(L));
+      button.addEventListener("click", () => copyToBank(L));
+    }
+  }
+
   // ---- Instrumented executor ---------------------------------------
   // A faithful re-implementation of the simple-language subset of
-  // tileDrive's execute(), recording (a) which token created each stored
-  // polygon and (b) the interpreter state before every token.
+  // tileDrive's execute() over the editor's token stream: the tokens ARE
+  // the instructions shown in the code panel. It records (a) which token
+  // created each stored polygon and (b) the interpreter state before every
+  // token, so the caret and a polygon click line up. The bank panel never
+  // writes x/v into the stream; it edits it into plain instructions instead
+  // (see copyToBank / runBank), so the stream stays simple here.
   function interpret(script) {
     const geometry = new T.EuclideanGeometry();
     const set = new T.PolygonSet(geometry);
@@ -2498,6 +2822,7 @@ globalThis.TDAI = {
     renderCanvas();
     renderCode();
     renderStatus();
+    syncBanks();
   }
 
   // ---- Canvas ------------------------------------------------------
@@ -3530,6 +3855,8 @@ globalThis.TDAI = {
     // The click's default would take focus off the breadcrumb input; keep
     // it, so that a click or drag is the next action rather than a blur.
     if (ev.preventDefault) ev.preventDefault();
+    // A canvas click abandons a pending x/v letter prompt.
+    if (pendingBank) { cancelPendingBank(); refresh(); return; }
     // A click or drag is not a fill: a "{}" opened earlier and still
     // pending was not used, so it goes (the caret is about to leave it).
     if (pendingBranch) { prunePendingBranch(true); refresh(); }
@@ -3660,6 +3987,14 @@ globalThis.TDAI = {
     if (e.isComposing) return;
     const k = e.key;
     keystroke = true;   // the focusout below must not read this as a blur
+    // A pending x/v prompt owns the keyboard until a letter is chosen or the
+    // user cancels it.
+    if (pendingBank) {
+      e.preventDefault();
+      if (e.repeat) return;
+      pendingBankKey(k, e.code, e.shiftKey);
+      return;
+    }
     if (k === "ArrowLeft") { e.preventDefault(); moveCursor(-1); return; }
     if (k === "ArrowRight") { e.preventDefault(); moveCursor(1); return; }
     if (k === "ArrowUp") { e.preventDefault(); moveCursorUpDown(-1); return; }
@@ -3696,6 +4031,26 @@ globalThis.TDAI = {
     // "c" clears the code (the same as the clear button).
     if (tok === "c" || tok === "C") {
       if (!e.repeat) { e.preventDefault(); clearCode(); scrollCaretIntoView(); }
+      return;
+    }
+    // Bank operators open a prompt for their operand(s); they are not code
+    // tokens themselves. x/v take one bank letter; / (backup) and | (mirror)
+    // take one; + takes a base-36 count then a letter; m (mix) and f (format)
+    // take two letters. Only the operator's RESULT is added to the code.
+    let bankCmd = "";
+    if (tok === "x" || tok === "X") bankCmd = "x";
+    else if (tok === "v" || tok === "V") bankCmd = "v";
+    else if (tok === "m" || tok === "M") bankCmd = "m";
+    else if (tok === "f" || tok === "F") bankCmd = "f";
+    else if (tok === "/" || tok === "\\" || e.code === "Slash" || e.code === "Backslash") bankCmd = "/";
+    else if (tok === "|" || e.code === "Backslash") bankCmd = tok === "|" ? "|" : "/";
+    else if (tok === "+" || e.code === "Equal" || e.code === "NumpadAdd") bankCmd = "+";
+    if (bankCmd) {
+      // "|" is Shift+Backslash and "+" is Shift+Equal on common layouts, so
+      // prefer the physical code to tell them from a plain "" or "=".
+      if (e.code === "Backslash" && e.shiftKey) bankCmd = "|";
+      if (e.code === "Equal" && e.shiftKey) bankCmd = "+";
+      if (!e.repeat) { e.preventDefault(); showPendingBank(bankCmd); }
       return;
     }
     if (!SINGLE.has(tok)) return;
@@ -3773,6 +4128,14 @@ globalThis.TDAI = {
     get error() { return model.error; },
     get scale() { return view.scale; },
     refresh: () => refresh(),
+    // Bank panel hooks for the DOM tests.
+    get bankCount() { return bankEl.children.length; },
+    bankTitle: (L) => bankSlots[LETTERS.indexOf(L)].wrap.title,
+    bankUnused: (L) => bankSlots[LETTERS.indexOf(L)].wrap.classList.contains("unused"),
+    copyBank: (L) => copyToBank(L),
+    runBank: (L) => runBank(L),
+    // Pending x/v prompt state.
+    get pendingBank() { return pendingBank ? pendingBank.cmd + pendingBank.parts.join("") : null; },
     // The first-tile preview for a side count and a pointer height: where
     // its centre is, and whether one of its vertices is on the axis.
     previewCentre: (n, worldY) => {
@@ -3798,8 +4161,9 @@ globalThis.TDAI = {
     },
   };
   buildToolbar();
+  buildBanks();
   refresh();
-  window.addEventListener("resize", () => { renderCanvas(); });
+  window.addEventListener("resize", () => { renderCanvas(); syncBanks(); });
 })();
 </script>
 </body>

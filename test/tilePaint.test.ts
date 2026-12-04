@@ -72,8 +72,8 @@ class StubEl {
     const noop = () => {};
     return {
       setTransform: noop, beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop,
-      fill: noop, stroke: noop, fillRect: noop, arc: noop, clip: noop, save: noop,
-      restore: noop, setLineDash: noop,
+      fill: noop, stroke: noop, fillRect: noop, clearRect: noop, arc: noop, clip: noop,
+      save: noop, restore: noop, setLineDash: noop,
     };
   }
   querySelector(sel: string): StubEl | null {
@@ -107,7 +107,7 @@ type Page = {
   /** Re-run the page's own refresh (as the CLI would after an action). */
   refresh: () => void;
   /** Type a single key through the page's keydown handler. */
-  key: (k: string) => void;
+  key: (k: string, code?: string, shiftKey?: boolean) => void;
   pointer: (type: string, x: number, y: number) => void;
 };
 
@@ -120,7 +120,7 @@ function mountPage(): Page {
   const els = new Map<string, StubEl>();
   for (const id of [
     "canvas", "stage", "code", "codewrap", "status", "empty-note", "readout",
-    "clearbtn", "toolbar",
+    "clearbtn", "toolbar", "banks", "pending-bank",
   ]) {
     els.set(id, new StubEl(id));
   }
@@ -188,7 +188,8 @@ function mountPage(): Page {
     refresh: () => g.TilePaint.refresh(),
     // A real KeyboardEvent leaves unset modifier/composition flags
     // undefined (falsy); mirror that rather than passing `false`.
-    key: (k: string) => win.dispatchEvent({ type: "keydown", key: k, preventDefault() {} }),
+    key: (k: string, code?: string, shiftKey?: boolean) =>
+      win.dispatchEvent({ type: "keydown", key: k, code, shiftKey, preventDefault() {} }),
     // Like a browser: events hit the paint surface and then bubble to
     // window (the page listens for pointerup on window as a backstop).
     pointer: (type: string, x: number, y: number) => {
@@ -623,5 +624,280 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     p.pointer("pointerup", cx, cy);
     assert.deepEqual(p.tokens(), ["4"], "the click is not a fill, so the {} goes");
     assert.equal(p.pending(), null);
+  });
+});
+
+describe("TilePaint page: bank panel (x copies, canvas click runs v — plain instructions)", () => {
+  it("builds 26 bank slots, all unused (and tiny) at first", () => {
+    const g = globalThis as any;
+    mountPage();
+    assert.equal(g.TilePaint.bankCount, 26);
+    for (const L of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") assert.ok(g.TilePaint.bankUnused(L), L + " starts unused");
+  });
+
+  it("xL stores the code into that bank and leaves no x in the editor", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("3");
+    g.TilePaint.copyBank("C");
+    assert.equal(code(p), "", "the editor is cleared (no x instruction left)");
+    assert.equal(p.error(), null);
+    assert.ok(!g.TilePaint.bankUnused("C"), "C now has content");
+    assert.ok(g.TilePaint.bankUnused("D"), "D is still unused");
+    assert.match(g.TilePaint.bankTitle("C"), /: 43 /);
+  });
+
+  it("clicking a bank canvas appends only its plain instructions (no v)", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("6");
+    g.TilePaint.copyBank("A");
+    assert.equal(code(p), "");
+    g.TilePaint.runBank("A");
+    assert.equal(code(p), "6", "A's program (just '6') is inlined, not 'vA'");
+    assert.ok(!code(p).includes("v"), "no v instruction in the executed code");
+    assert.equal(p.error(), null, "the inlined program runs cleanly");
+    assert.equal(p.cursor(), 1);
+  });
+
+  it("bank operators never appear in the code panel after any bank action", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("3");
+    g.TilePaint.copyBank("B");
+    p.key("5");
+    g.TilePaint.copyBank("D");
+    g.TilePaint.runBank("B");
+    g.TilePaint.runBank("D");
+    assert.equal(code(p), "435", "only the two copied programs, inlined");
+    for (const ch of code(p)) {
+      assert.ok(!"xv/|+mf".includes(ch), "only plain instructions in the code: " + ch);
+    }
+  });
+});
+
+describe("TilePaint page: x/v keyboard shortcuts prompt for a bank letter", () => {
+  it("pressing x opens the prompt and waits (no code change)", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    assert.equal(g.TilePaint.pendingBank, null);
+    p.key("x");
+    assert.equal(g.TilePaint.pendingBank, "x", "x opens the prompt");
+    assert.equal(code(p), "4", "no token is inserted while waiting");
+  });
+
+  it("x then a letter copies like the xL button", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("3");
+    p.key("x");
+    p.key("C");
+    assert.equal(g.TilePaint.pendingBank, null, "the prompt closes");
+    assert.equal(code(p), "", "the editor is cleared, like an xL copy");
+    assert.ok(!g.TilePaint.bankUnused("C"), "C received the program");
+    assert.match(g.TilePaint.bankTitle("C"), /: 43 /);
+  });
+
+  it("v then a letter runs the bank like clicking its canvas", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("6");
+    g.TilePaint.copyBank("A");
+    p.key("v");
+    assert.equal(g.TilePaint.pendingBank, "v", "v opens the prompt");
+    p.key("A");
+    assert.equal(g.TilePaint.pendingBank, null, "the prompt closes");
+    assert.equal(code(p), "6", "A's plain program is inlined, not 'vA'");
+    assert.equal(p.error(), null);
+  });
+
+  it("Esc, Delete and Backspace each cancel the prompt", () => {
+    const g = globalThis as any;
+    for (const cancel of ["Escape", "Delete", "Backspace"]) {
+      const p = mountPage();
+      p.key("4");
+      p.key("x");
+      assert.equal(g.TilePaint.pendingBank, "x");
+      p.key(cancel);
+      assert.equal(g.TilePaint.pendingBank, null, cancel + " cancels the prompt");
+      assert.equal(code(p), "4", cancel + " leaves the code untouched");
+    }
+  });
+
+  it("a key pressed while waiting never leaks into the code", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("x");
+    p.key("7");           // a digit while waiting: swallowed
+    assert.equal(code(p), "4", "the digit is not inserted");
+    assert.equal(g.TilePaint.pendingBank, "x", "still waiting");
+    p.key("7", "Digit7");  // still swallowed
+    assert.equal(code(p), "4");
+  });
+
+  it("uppercase X (shift) also opens the prompt and copies", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("X");
+    assert.equal(g.TilePaint.pendingBank, "x", "shift-X opens the same prompt");
+    p.key("A", "KeyA");
+    assert.equal(code(p), "");
+    assert.ok(!g.TilePaint.bankUnused("A"));
+  });
+});
+
+describe("TilePaint page: / | + m f operators inline their result only", () => {
+  // Seed bank A with "5p" and bank B with "4o", then start from a clean code.
+  function seedBanks(): { p: Page; g: any } {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p";
+    g.TDAI.bank[1] = "4o";
+    return { p, g };
+  }
+
+  it("+ repeats a bank N times, inlining only the result", () => {
+    const { p, g } = seedBanks();
+    p.key("4");
+    p.key("+");
+    assert.equal(g.TilePaint.pendingBank, "+", "the + prompt opens");
+    p.key("3", "Digit3");
+    assert.equal(g.TilePaint.pendingBank, "+3", "the count is shown, still waiting");
+    p.key("A", "KeyA");
+    assert.equal(g.TilePaint.pendingBank, null);
+    assert.equal(code(p), "45p5p5p", "bank A's program repeats three times inline");
+    assert.ok(!code(p).includes("+"), "no + operator in the executed code");
+  });
+
+  it("m mixes two banks, inlining only the result", () => {
+    const { p, g } = seedBanks();
+    p.key("m");
+    assert.equal(g.TilePaint.pendingBank, "m");
+    p.key("A", "KeyA");
+    assert.equal(g.TilePaint.pendingBank, "mA", "one letter yet, still waiting");
+    p.key("B", "KeyB");
+    assert.equal(g.TilePaint.pendingBank, null);
+    assert.equal(code(p), "5p4o", "banks interleaved: 5p4o");
+    assert.ok(!code(p).includes("m"), "no m operator in the executed code");
+  });
+
+  it("/ backs a bank up, inlining only the result", () => {
+    const { p, g } = seedBanks();
+    p.key("/");
+    assert.equal(g.TilePaint.pendingBank, "/");
+    p.key("A", "KeyA");
+    assert.equal(g.TilePaint.pendingBank, null);
+    assert.equal(code(p), "5p<", "bank A reversed");
+    assert.ok(!code(p).includes("/"), "no / operator in the executed code");
+  });
+
+  it("| mirrors a bank, inlining only the result", () => {
+    const { p, g } = seedBanks();
+    p.key("|", "Backslash", true);
+    assert.equal(g.TilePaint.pendingBank, "|", "shift-backslash opens the mirror prompt");
+    p.key("A", "KeyA");
+    assert.equal(g.TilePaint.pendingBank, null);
+    assert.equal(code(p), "5<p", "bank A mirrored");
+    assert.ok(!code(p).includes("|"), "no | operator in the executed code");
+  });
+
+  it("f formats a bank, inlining only the result", () => {
+    const { p, g } = seedBanks();
+    p.key("f");
+    assert.equal(g.TilePaint.pendingBank, "f");
+    p.key("A", "KeyA");
+    p.key("B", "KeyB");
+    assert.equal(g.TilePaint.pendingBank, null);
+    assert.equal(code(p), "5p", "bank A reformatted by bank B");
+    assert.ok(!code(p).includes("f"), "no f operator in the executed code");
+  });
+
+  it("cancelling at any operand step leaves the code untouched", () => {
+    const { p, g } = seedBanks();
+    // Each case: the keys already chosen, then the cancel key. Build up the
+    // prompt step by step, cancel, and confirm the editor stayed empty.
+    const cases: Array<{ open: [string, string?]; typed: Array<[string, string?]>; cancel: string }> = [
+      { open: ["+"], typed: [], cancel: "Escape" },
+      { open: ["+"], typed: [["7", "Digit7"]], cancel: "Delete" },
+      { open: ["m"], typed: [["A", "KeyA"]], cancel: "Backspace" },
+      { open: ["f"], typed: [["A", "KeyA"]], cancel: "Escape" },
+      { open: ["/"], typed: [], cancel: "Escape" },
+      { open: ["|", "Backslash"], typed: [], cancel: "Escape" },
+    ];
+    for (const c of cases) {
+      p.clearBtn.dispatchEvent({ type: "click" });
+      p.key(c.open[0], c.open[1]);
+      for (const [k, kc] of c.typed) p.key(k, kc);
+      assert.notEqual(g.TilePaint.pendingBank, null, "prompt is open before cancelling");
+      p.key(c.cancel);
+      assert.equal(g.TilePaint.pendingBank, null, c.cancel + " cancels");
+      assert.equal(code(p), "", c.cancel + " leaves the code empty");
+    }
+  });
+
+  it("commas and dots in a bank expand the same under v and +", () => {
+    // A bank can hold "," / "." (the page's turns); the library only knows
+    // "<" / ">". Every operator must normalise them identically.
+    const { p, g } = seedBanks();
+    g.TDAI.bank[1] = "4,5.";         // bank B holds comma and dot turns
+    p.key("v"); p.key("B", "KeyB");
+    const viaV = code(p);
+    p.clearBtn.dispatchEvent({ type: "click" });
+    p.key("+"); p.key("1", "Digit1"); p.key("B", "KeyB");
+    const viaPlus = code(p);
+    assert.equal(viaV, "4<5>", "v normalises , and . to < and >");
+    assert.equal(viaPlus, "4<5>", "+ expands to the same instructions");
+    assert.equal(viaV, viaPlus);
+  });
+});
+
+describe("TilePaint page: lowercase bank letters are accepted (xa = xA)", () => {
+  it("xa copies into bank A exactly like xA", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("3");
+    p.key("x");
+    p.key("a");                       // lowercase bank letter
+    assert.equal(g.TilePaint.pendingBank, null, "the prompt closes on a lowercase letter");
+    assert.equal(code(p), "", "the editor is cleared");
+    assert.ok(!g.TilePaint.bankUnused("A"), "bank A received the program");
+    assert.match(g.TilePaint.bankTitle("A"), /: 43 /);
+  });
+
+  it("vb and +1b run bank B like vB / +1B", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[1] = "4o5b";
+    p.key("v"); p.key("b");
+    assert.equal(code(p), "4o5b", "vb inlines bank B");
+    p.clearBtn.dispatchEvent({ type: "click" });
+    p.key("+"); p.key("1", "Digit1"); p.key("b");
+    assert.equal(code(p), "4o5b", "+1b repeats bank B once");
+  });
+
+  it("the reported sequence: +1B and vB give identical results (any case)", () => {
+    // 4o5b xA +aA xB +1B   vs   4o5b xA +aA xB vB
+    function build(finalOp: "plus" | "v", lower: boolean): string {
+      const p = mountPage();
+      for (const ch of "4o5b") p.key(ch);
+      p.key("x"); p.key(lower ? "a" : "A", "KeyA");
+      p.key("+"); p.key("a", "KeyA"); p.key(lower ? "a" : "A", "KeyA");
+      p.key("x"); p.key(lower ? "b" : "B", "KeyB");
+      if (finalOp === "plus") { p.key("+"); p.key("1", "Digit1"); p.key(lower ? "b" : "B", "KeyB"); }
+      else { p.key("v"); p.key(lower ? "b" : "B", "KeyB"); }
+      return code(p);
+    }
+    const plus = build("plus", false);
+    const v = build("v", false);
+    assert.equal(plus, v, "+1B and vB must match (uppercase)");
+    assert.equal(build("plus", true), build("v", true), "+1b and vb must match (lowercase)");
+    assert.equal(build("plus", true), plus, "lowercase matches uppercase");
   });
 });
