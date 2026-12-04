@@ -210,16 +210,7 @@ const page = (script: string) => `<!DOCTYPE html>
   @keyframes blink { 50% { opacity: 0; } }
 
   #bigbar { padding: 6px 14px; border-top: 1px solid #e5e7eb; font-size: 12px; color: var(--muted); }
-  #clearbtn {
-    font-size: 12px; padding: 3px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
-    background: #fff; color: #334155; cursor: pointer;
-  }
-  #clearbtn:hover { background: #f1f5f9; }
-  /* The shortcut key "c" stands out, with the rest of the word as a grey
-     hint (like the grey "1" in front of 10 and 11 on the polygons). */
-  #clearbtn .key { color: #111827; font-weight: 700; }
-  #clearbtn .hint { color: #9ca3af; }
-  #readout { margin-left: 10px; font-family: ui-monospace, monospace; }
+  #readout { font-family: ui-monospace, monospace; }
 </style>
 </head>
 <body>
@@ -237,7 +228,6 @@ const page = (script: string) => `<!DOCTYPE html>
   <div id="right-head">code &mdash; executed instructions</div>
   <div id="codewrap"><div id="code"></div></div>
   <div id="bigbar">
-    <button id="clearbtn" title="clear the code — key c"><span class="key">c</span><span class="hint">lear</span></button>
     <span id="readout"></span>
   </div>
 </div>
@@ -292,7 +282,6 @@ const pageBodyRest = `
   const dragLayer = document.createElement("div");
   dragLayer.id = "drag-layer";
   stage.appendChild(dragLayer);
-  document.getElementById("clearbtn").addEventListener("click", () => clearCode());
 
   // ---- Model -------------------------------------------------------
   // tokens: the executed instruction sequence (one char each, in the
@@ -1130,7 +1119,7 @@ const pageBodyRest = `
     scrollCaretIntoView();
   }
 
-  // Empty the code (the clear button, and the "c" key).
+  // Empty the code (the clear button in the commands group, and the "c" key).
   function clearCode() {
     tokens.length = 0;
     cursor = 0;
@@ -1648,6 +1637,13 @@ const pageBodyRest = `
     return svgWrap('<text x="14" y="18.6" font-size="17" font-weight="800" text-anchor="middle" ' +
       'fill="#059669">' + esc(ch) + "</text>");
   }
+  // The clear button: a dark "c" with the rest of the word in grey, like the
+  // old bottom-bar button, sized to sit among the square toolbar icons.
+  function clearIcon() {
+    return svgWrap('<text x="2.4" y="17.2" font-size="10.5" font-weight="800" text-anchor="start" ' +
+      'fill="#111827">c</text>' +
+      '<text x="8.6" y="17.2" font-size="9" text-anchor="start" fill="#9ca3af">lear</text>');
+  }
   function trailIcon() {
     return svgWrap('<defs><pattern id="tb-hatch" width="4" height="4" patternUnits="userSpaceOnUse" ' +
       'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="rgba(0,0,0,0.4)" ' +
@@ -1724,6 +1720,8 @@ const pageBodyRest = `
     const trailSpec = { key: "t", cls: "tb-trail", icon: trailIcon(),
       title: "toggle the trail of the current polygon — key " + JSON.stringify("t") };
     const cmds = [
+      { key: "c", cls: "tb-clear", icon: clearIcon(),
+        title: "clear the code — key " + JSON.stringify("c") },
       trailSpec,
       { key: '"', title: "step the colour forward through the rainbow — key " + JSON.stringify('"'),
         icon: stepIcon(DQ, false) },
@@ -2038,7 +2036,7 @@ const pageBodyRest = `
     if (e.code === "Quote") tok = e.shiftKey ? '"' : "'";
     if (tok.length !== 1) return;
     if (tok === " " || tok === "\\t" || tok === "\\n" || tok === "\\r") { e.preventDefault(); return; }
-    // "c" clears the code (the same as the clear button).
+    // "c" clears the code (the same as the clear button in the toolbar).
     if (tok === "c" || tok === "C") {
       if (!e.repeat) { e.preventDefault(); clearCode(); scrollCaretIntoView(); }
       return;

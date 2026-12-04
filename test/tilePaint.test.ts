@@ -128,7 +128,7 @@ function mountPage(): Page {
   const els = new Map<string, StubEl>();
   for (const id of [
     "canvas", "stage", "code", "codewrap", "status", "empty-note", "readout",
-    "clearbtn", "toolbar", "banks", "pending-bank",
+    "toolbar", "banks", "pending-bank",
   ]) {
     els.set(id, new StubEl(id));
   }
@@ -182,11 +182,13 @@ function mountPage(): Page {
   // The page takes pointer events on its overlay layer above the canvas, so
   // pointer events are sent there (mirroring a real page).
   const surface = () => els.get("drag-layer") ?? els.get("canvas")!;
+  // The clear button lives in the toolbar's commands group now.
+  const clearBtn = () => walk(els.get("toolbar")!).find((b) => b.className.includes("tb-clear"))!;
   return {
     win,
     canvas: els.get("canvas")!,
     toolbar: els.get("toolbar")!,
-    clearBtn: els.get("clearbtn")!,
+    get clearBtn() { return clearBtn(); },
     tokens: () => [...g.TilePaint.tokens],
     cursor: () => g.TilePaint.cursor,
     pending: () => g.TilePaint.pending,
@@ -221,13 +223,21 @@ function scaleOf(p: Page): number {
 }
 
 describe("TilePaint page: { inserts both brackets; empty {} only drops when the caret is outside", () => {
-  it("the clear button shows a dark c key and a grey rest", () => {
-    // The button's markup is in the page itself, so check the built page.
+  it("the clear button sits in the commands group with a dark c and a grey rest", () => {
+    const p = mountPage();
+    const groups = p.toolbar.children;
+    const commands = groups[3];
+    assert.equal(commands.children[0].textContent, "commands");
+    const btns = commands.children.slice(1).flatMap((r) => r.children);
+    const clear = btns.find((b) => b.className.includes("tb-clear"));
+    assert.ok(clear, "the clear button is in the commands group");
+    assert.equal(clear!.title, "clear the code — key " + JSON.stringify("c"));
+    // Its icon keeps the dark "c" and grey "lear" split of the old button.
+    assert.match(clear!.innerHTML, /fill="#111827">c<\/text>/);
+    assert.match(clear!.innerHTML, /fill="#9ca3af">lear<\/text>/);
+    // The old bottom-bar button is gone.
     const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
-    assert.match(html, /<button id="clearbtn"[^>]*><span class="key">c<\/span><span class="hint">lear<\/span><\/button>/);
-    assert.match(html, /#clearbtn \.key \{ color: #111827; font-weight: 700; \}/);
-    assert.match(html, /#clearbtn \.hint \{ color: #9ca3af; \}/);
-    assert.match(html, /<button id="clearbtn" title="clear the code — key c">/);
+    assert.ok(!html.includes('id="clearbtn"'), "no standalone clear button");
   });
 
   it("the clear button and the c key both empty the code", () => {
@@ -309,8 +319,8 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     // ... and they are no longer among the commands.
     const commands = groups[3].children.slice(1).flatMap((r) => r.children);
     assert.ok(!commands.some((b) => /^turn the active edge/.test(b.title)));
-    assert.equal(commands.length, 4);
-    assert.equal(titles.length, 10 + 2 + 10 + 4);
+    assert.equal(commands.length, 5);
+    assert.equal(titles.length, 10 + 2 + 10 + 5);
   });
 
   it("the turn buttons put both shortcut keys in the middle of the ring", () => {
