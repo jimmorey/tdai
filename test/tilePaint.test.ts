@@ -1210,4 +1210,29 @@ describe("TilePaint page: expert panel (full language input)", () => {
     assert.equal(p.error(), null);
     assert.equal(code(p), "4g4b");
   });
+
+  it("pasting into the expert textarea is left to the field, not the editor", () => {
+    const p = mountPage();
+    p.expertToggle.dispatchEvent({ type: "click" });
+    let prevented = false;
+    p.win.dispatchEvent({
+      type: "paste", target: p.expertScript,
+      clipboardData: { getData: () => "4o5p" },
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, false, "the browser paste is not cancelled");
+    assert.equal(code(p), "", "the code editor took nothing");
+  });
+
+  it("pasting into the editor still inserts the code tokens", () => {
+    const p = mountPage();
+    let prevented = false;
+    p.win.dispatchEvent({
+      type: "paste", target: p.canvas,
+      clipboardData: { getData: () => "4o5p" },
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, true, "the editor paste is handled");
+    assert.equal(code(p), "4o5p");
+  });
 });

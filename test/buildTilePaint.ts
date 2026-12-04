@@ -2145,7 +2145,7 @@ const pageBodyRest = `
     // Keys typed in the expert textarea (or any text field) belong to that
     // field, not the code editor.
     const t = e.target;
-    if (t === expertScript || (t && t.tagName === "TEXTAREA")) return;
+    if (t === expertScript || (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT"))) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.isComposing) return;
     const k = e.key;
@@ -2237,6 +2237,10 @@ const pageBodyRest = `
     return ok;
   }
   window.addEventListener("paste", (e) => {
+    // A paste into the expert textarea (or any text field) belongs to that
+    // field: let the browser paste it and keep the code editor out of it.
+    const t = e.target;
+    if (t === expertScript || (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT"))) return;
     const text = (e.clipboardData || window.clipboardData).getData("text") || "";
     const ok = pastedTokens(text);
     if (!ok) return;
