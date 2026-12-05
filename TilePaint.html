@@ -78,6 +78,10 @@
   #pending-bank .pb-hint {
     font-size: 12px; color: var(--muted); letter-spacing: .02em;
   }
+  /* Decimal reading of the base-36 repeat count typed after "+". */
+  #pending-bank .pb-dec {
+    font-size: 13px; color: #9ca3af; letter-spacing: .02em;
+  }
   /* Floating instruction palette over the canvas (replaces the old help bar). */
   #toolbar {
     position: absolute; top: 10px; right: 12px; z-index: 6;
@@ -164,6 +168,9 @@
   .tk-trn { color: #7c3aed; font-weight: 700; }
   .tk-brace { color: #059669; font-weight: 700; }
   .tk-other { color: #374151; }
+  /* Clicking a token jumps the caret there; the faint box hints it is a target. */
+  .tok.clickable { cursor: pointer; border-radius: 2px; }
+  .tok.clickable:hover { background: rgba(3,105,161,0.14); }
   .caret {
     display: inline-block; width: 2px; height: 1.15em; vertical-align: -0.18em;
     background: var(--ink); animation: blink 1s step-end infinite;
@@ -2644,6 +2651,18 @@ globalThis.TDAI = {
     hint.textContent = slot.hint + "  ·  esc cancels";
     pendingEl.appendChild(key);
     pendingEl.appendChild(hint);
+    // After "+<digit>" and while waiting for the bank letter, show what the
+    // base-36 repeat count means in decimal (e.g. "+A" -> 10).
+    if (cmd === "+") {
+      const digits = pendingBank.parts[0] || "";
+      const count = parseInt(digits, 36);
+      if (digits && !isNaN(count)) {
+        const dec = document.createElement("span");
+        dec.className = "pb-dec";
+        dec.textContent = "(= " + count + ")";
+        pendingEl.appendChild(dec);
+      }
+    }
     pendingEl.hidden = false;
   }
 
@@ -3184,8 +3203,18 @@ globalThis.TDAI = {
       for (const it of ln.items) {
         if (it.index === cursor) { div.appendChild(makeCaret()); caretPlaced = true; }
         const span = document.createElement("span");
-        span.className = "tok " + tokenClass(it.ch);
+        span.className = "tok clickable " + tokenClass(it.ch);
         span.textContent = it.ch;
+        // Clicking a token moves the caret to just after it (the same
+        // position a tile click lands on), so the highlight follows. Flag it
+        // so the focusout handler does not later read this click as the user
+        // clicking away from the editor.
+        span.addEventListener("click", () => {
+          keystroke = true;
+          moveCaretTo(it.index + 1);
+          refresh();
+          scrollCaretIntoView();
+        });
         div.appendChild(span);
       }
       codeEl.appendChild(div);
@@ -4254,6 +4283,11 @@ globalThis.TDAI = {
 
 
   // ---- Keyboard ----------------------------------------------------
+  // Set for a user action that will blur the editor: a code keystroke or a
+  // click on a code token. The focusout handler reads it to tell "the user
+  // acted in the editor" from "the user clicked away". Lives out here so
+  // the code-panel click handler (inside renderCode) can set it too.
+  let keystroke = false;
   window.addEventListener("keydown", (e) => {
     // Keys typed in the expert textarea (or any text field) belong to that
     // field, not the code editor.
@@ -4365,7 +4399,6 @@ globalThis.TDAI = {
   // Focus only leaves when the user clicks away: a click that lands on the
   // canvas or the palette blurs the input first, so that blur is the
   // user's next action, not ours. Keystrokes never blur it.
-  let keystroke = false;
   window.addEventListener("focusout", () => {
     if (keystroke) { keystroke = false; return; }
     // The page keeps focus on the input itself; losing it (e.g. the user
