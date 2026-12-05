@@ -97,6 +97,7 @@ type Page = {
   canvas: StubEl;
   toolbar: StubEl;
   clearBtn: StubEl;
+  backspaceBtn: StubEl;
   expertToggle: StubEl;
   expertPanel: StubEl;
   expertRun: StubEl;
@@ -192,11 +193,14 @@ function mountPage(): Page {
   const surface = () => els.get("drag-layer") ?? els.get("canvas")!;
   // The clear button lives in the toolbar's commands group now.
   const clearBtn = () => walk(els.get("toolbar")!).find((b) => b.className.includes("tb-clear"))!;
+  // The backspace button shares the commands group's second row with clear.
+  const backspaceBtn = () => walk(els.get("toolbar")!).find((b) => b.className.includes("tb-backspace"))!;
   return {
     win,
     canvas: els.get("canvas")!,
     toolbar: els.get("toolbar")!,
     get clearBtn() { return clearBtn(); },
+    get backspaceBtn() { return backspaceBtn(); },
     expertToggle: els.get("expert-toggle")!,
     expertPanel: els.get("expert-panel")!,
     expertRun: els.get("expert-run")!,
@@ -278,6 +282,30 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.ok(!code(p).includes("c"), "c is never inserted into the code");
   });
 
+  it("the backspace button deletes the character before the caret", () => {
+    const p = mountPage();
+    // It shares the commands group's second row and is titled for the key.
+    const groups = p.toolbar.children;
+    const commandRows = groups[3].children.slice(1);
+    assert.deepEqual(commandRows.map((r) => r.children.length), [4, 2]);
+    assert.ok(commandRows[1].children.some((b) => b.className.includes("tb-backspace")));
+    assert.equal(p.backspaceBtn.title, "delete the character before the caret — key " + JSON.stringify("Backspace"));
+
+    p.key("4");
+    p.key("3");
+    p.key("5");
+    assert.equal(code(p), "435");
+    // A click behaves exactly like the Backspace key.
+    p.backspaceBtn.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "43", "the button deletes the character before the caret");
+    assert.equal(p.cursor(), 2);
+    p.key("Backspace");
+    assert.equal(code(p), "4");
+    p.key("Backspace");
+    assert.equal(code(p), "", "backspace at the start is a no-op");
+    assert.equal(p.cursor(), 0);
+  });
+
   it("has no } button in the palette", () => {
     const p = mountPage();
     const titles = walk(p.toolbar).map((b) => b.title).filter(Boolean);
@@ -329,11 +357,15 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     const turn = groups[1].children.slice(1).flatMap((r) => r.children);
     assert.equal(turn.length, 2);
     assert.ok(turn.every((b) => /^turn the active edge/.test(b.title)));
-    // ... and they are no longer among the commands.
-    const commands = groups[3].children.slice(1).flatMap((r) => r.children);
+    // ... and they are no longer among the commands. The commands group
+    // holds six buttons: four in the first row (trail, the two colour steps,
+    // {) and a dedicated second row for clear and backspace.
+    const commandRows = groups[3].children.slice(1);
+    assert.deepEqual(commandRows.map((r) => r.children.length), [4, 2]);
+    const commands = commandRows.flatMap((r) => r.children);
     assert.ok(!commands.some((b) => /^turn the active edge/.test(b.title)));
-    assert.equal(commands.length, 5);
-    assert.equal(titles.length, 10 + 2 + 10 + 5);
+    assert.equal(commands.length, 6);
+    assert.equal(titles.length, 10 + 2 + 10 + 6);
   });
 
   it("the turn buttons put both shortcut keys in the middle of the ring", () => {

@@ -125,6 +125,10 @@ const page = (script: string) => `<!DOCTYPE html>
   #pending-bank .pb-hint {
     font-size: 12px; color: var(--muted); letter-spacing: .02em;
   }
+  /* Decimal reading of the base-36 repeat count typed after "+". */
+  #pending-bank .pb-dec {
+    font-size: 13px; color: #9ca3af; letter-spacing: .02em;
+  }
   /* Floating instruction palette over the canvas (replaces the old help bar). */
   #toolbar {
     position: absolute; top: 10px; right: 12px; z-index: 6;
@@ -160,12 +164,11 @@ const page = (script: string) => `<!DOCTYPE html>
   .tb:active { background: #e2e8f0; border-color: #c7d2de; }
   .tb:active svg { transform: scale(1.24); }
   .tb svg text { font-family: var(--tt-font, system-ui, sans-serif); }
-  .tb-trail .tb-surf { fill: #10b981; }
+  .tb-trail .tb-surf { fill: #10b981; stroke: rgba(0,0,0,0.28); stroke-width: 0.8; }
   .tb-trail .tb-hatchmark { display: none; }
-  .tb-trail .tb-tglyph { fill: #ffffff; }
-  .tb-trail.is-off .tb-surf { fill: #ffffff; }
-  .tb-trail.is-off .tb-hatchmark { display: block; opacity: .45; }
-  .tb-trail.is-off .tb-tglyph { fill: #374151; }
+  .tb-trail .tb-tglyph { fill: #111827; }
+  .tb-trail.is-off .tb-surf { fill: #f8fafc; }
+  .tb-trail.is-off .tb-hatchmark { display: block; opacity: .55; }
   /* The status line is hidden; it is kept only to surface an error. */
   #status { display: none; }
   #status.error {
@@ -211,6 +214,9 @@ const page = (script: string) => `<!DOCTYPE html>
   .tk-trn { color: #7c3aed; font-weight: 700; }
   .tk-brace { color: #059669; font-weight: 700; }
   .tk-other { color: #374151; }
+  /* Clicking a token jumps the caret there; the faint box hints it is a target. */
+  .tok.clickable { cursor: pointer; border-radius: 2px; }
+  .tok.clickable:hover { background: rgba(3,105,161,0.14); }
   .caret {
     display: inline-block; width: 2px; height: 1.15em; vertical-align: -0.18em;
     background: var(--ink); animation: blink 1s step-end infinite;
@@ -531,6 +537,18 @@ const pageBodyRest = `
     hint.textContent = slot.hint + "  ·  esc cancels";
     pendingEl.appendChild(key);
     pendingEl.appendChild(hint);
+    // After "+<digit>" and while waiting for the bank letter, show what the
+    // base-36 repeat count means in decimal (e.g. "+A" -> 10).
+    if (cmd === "+") {
+      const digits = pendingBank.parts[0] || "";
+      const count = parseInt(digits, 36);
+      if (digits && !isNaN(count)) {
+        const dec = document.createElement("span");
+        dec.className = "pb-dec";
+        dec.textContent = "(= " + count + ")";
+        pendingEl.appendChild(dec);
+      }
+    }
     pendingEl.hidden = false;
   }
 
@@ -1071,8 +1089,18 @@ const pageBodyRest = `
       for (const it of ln.items) {
         if (it.index === cursor) { div.appendChild(makeCaret()); caretPlaced = true; }
         const span = document.createElement("span");
-        span.className = "tok " + tokenClass(it.ch);
+        span.className = "tok clickable " + tokenClass(it.ch);
         span.textContent = it.ch;
+        // Clicking a token moves the caret to just after it (the same
+        // position a tile click lands on), so the highlight follows. Flag it
+        // so the focusout handler does not later read this click as the user
+        // clicking away from the editor.
+        span.addEventListener("click", () => {
+          keystroke = true;
+          moveCaretTo(it.index + 1);
+          refresh();
+          scrollCaretIntoView();
+        });
         div.appendChild(span);
       }
       codeEl.appendChild(div);
@@ -1795,14 +1823,38 @@ const pageBodyRest = `
       'fill="#111827">c</text>' +
       '<text x="8.6" y="17.2" font-size="9" text-anchor="start" fill="#9ca3af">lear</text>');
   }
+  // The backspace button: the classic "backspace" arrow (a pointer with an
+  // x) in the same grey-on-white register as the other command icons.
+  function backspaceIcon() {
+    return svgWrap('<path d="M12.5 6.5 H25 V17.5 H12.5 L5 12 Z" ' +
+      'fill="none" stroke="#374151" stroke-width="1.6" stroke-linejoin="round"/>' +
+      '<path d="M15 9.6 L21.8 15.4 M21.8 9.6 L15 15.4" ' +
+      'stroke="#374151" stroke-width="1.6" stroke-linecap="round"/>');
+  }
+  // The trail button is a piece of railway track, set at 45°, with the "t"
+  // shortcut letter resting on top. The rails carry the on/off colour
+  // (solid when the polygon leaves a trail, hatched when it does not), the
+  // ties the hatched off-state.
   function trailIcon() {
+    // Drawn horizontally about the centre, then the whole track rotated 45°.
+    // Cross-ties stand just proud of the rails, top and bottom.
+    let ties = "";
+    for (const x of [-8, -3, 2, 7]) {
+      ties += '<rect class="tb-hatchmark" x="' + x + '" y="-4.5" width="2.2" height="9" ' +
+        'rx="0.8" fill="url(#tb-hatch)"/>';
+    }
+    // Two rails along the middle, in the on/off surface colour.
+    const rails =
+      '<rect class="tb-surf" x="-11" y="-3.2" width="22" height="2.2" rx="1.1"/>' +
+      '<rect class="tb-surf" x="-11" y="1" width="22" height="2.2" rx="1.1"/>';
     return svgWrap('<defs><pattern id="tb-hatch" width="4" height="4" patternUnits="userSpaceOnUse" ' +
       'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="rgba(0,0,0,0.4)" ' +
       'stroke-width="1.3"/></pattern></defs>' +
-      '<circle class="tb-surf" cx="14" cy="12" r="9.2" stroke="rgba(0,0,0,0.3)" stroke-width="1"/>' +
-      '<circle class="tb-hatchmark" cx="14" cy="12" r="9.2" fill="url(#tb-hatch)"/>' +
-      '<text class="tb-tglyph" x="14" y="15.7" font-size="10.5" font-weight="800" ' +
-      'text-anchor="middle">t</text>');
+      '<g transform="translate(14 14) rotate(45)">' + ties + rails + '</g>' +
+      // The "t" rides on top, unrotated so it stays readable.
+      '<text class="tb-tglyph" x="14" y="17.4" font-size="11" font-weight="800" ' +
+      'text-anchor="middle" stroke="rgba(255,255,255,0.9)" stroke-width="2.4" ' +
+      'paint-order="stroke">t</text>');
   }
 
   function toolButton(spec) {
@@ -1819,8 +1871,10 @@ const pageBodyRest = `
     spec.el = b;
     return b;
   }
-  // A labelled group of buttons, laid out five per row.
-  function toolGroup(label, specs) {
+  // A labelled group of buttons, laid out five per row. An optional
+  // secondRow holds specs that must sit on their own dedicated row under
+  // the first (used by the commands group for clear + backspace).
+  function toolGroup(label, specs, secondRow) {
     const g = document.createElement("div");
     g.className = "tb-group";
     const l = document.createElement("div");
@@ -1831,6 +1885,12 @@ const pageBodyRest = `
       const row = document.createElement("div");
       row.className = "tb-row";
       for (const s of specs.slice(i, i + 5)) row.appendChild(toolButton(s));
+      g.appendChild(row);
+    }
+    if (secondRow && secondRow.length) {
+      const row = document.createElement("div");
+      row.className = "tb-row";
+      for (const s of secondRow) row.appendChild(toolButton(s));
       g.appendChild(row);
     }
     return g;
@@ -1871,8 +1931,6 @@ const pageBodyRest = `
     const trailSpec = { key: "t", cls: "tb-trail", icon: trailIcon(),
       title: "toggle the trail of the current polygon — key " + JSON.stringify("t") };
     const cmds = [
-      { key: "c", cls: "tb-clear", icon: clearIcon(),
-        title: "clear the code — key " + JSON.stringify("c") },
       trailSpec,
       { key: '"', title: "step the colour forward through the rainbow — key " + JSON.stringify('"'),
         icon: stepIcon(DQ, false) },
@@ -1880,7 +1938,15 @@ const pageBodyRest = `
         icon: stepIcon(SQ, true) },
       { key: "{", title: "insert { } around the caret — key " + JSON.stringify("{"), icon: braceIcon("{") },
     ];
-    toolbarEl.appendChild(toolGroup("commands", cmds));
+    // Clear and backspace share a dedicated second row: both edit what is
+    // already in the code rather than inserting a new instruction.
+    const cmdsRow2 = [
+      { key: "c", cls: "tb-clear", icon: clearIcon(),
+        title: "clear the code — key " + JSON.stringify("c") },
+      { key: "Backspace", cls: "tb-backspace", icon: backspaceIcon(),
+        title: "delete the character before the caret — key " + JSON.stringify("Backspace") },
+    ];
+    toolbarEl.appendChild(toolGroup("commands", cmds, cmdsRow2));
     trailButton = trailSpec.el;
     updateToolbar();
   }
@@ -2141,6 +2207,11 @@ const pageBodyRest = `
 
 
   // ---- Keyboard ----------------------------------------------------
+  // Set for a user action that will blur the editor: a code keystroke or a
+  // click on a code token. The focusout handler reads it to tell "the user
+  // acted in the editor" from "the user clicked away". Lives out here so
+  // the code-panel click handler (inside renderCode) can set it too.
+  let keystroke = false;
   window.addEventListener("keydown", (e) => {
     // Keys typed in the expert textarea (or any text field) belong to that
     // field, not the code editor.
@@ -2252,7 +2323,6 @@ const pageBodyRest = `
   // Focus only leaves when the user clicks away: a click that lands on the
   // canvas or the palette blurs the input first, so that blur is the
   // user's next action, not ours. Keystrokes never blur it.
-  let keystroke = false;
   window.addEventListener("focusout", () => {
     if (keystroke) { keystroke = false; return; }
     // The page keeps focus on the input itself; losing it (e.g. the user
