@@ -45,6 +45,8 @@ export const TDAI_EXPORTS = [
   "InvalidPolygonError",
   "EuclideanGeometry",
   "HyperbolicGeometry",
+  "hyperbolicInteriorAngle",
+  "hyperbolicCycleSideLength",
   "TD_COLOURS",
   "TD_COLOUR_COUNT",
   "COLOUR_BY_INSTRUCTION",

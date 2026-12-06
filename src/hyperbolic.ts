@@ -3,6 +3,95 @@ import { BBox, Geometry, InvalidPolygonError, PolySpec, Vec2 } from "./types.js"
 const PI_H = Math.PI;
 
 /**
+ * The interior (vertex) angle of a regular n-gon with hyperbolic side
+ * length s, in radians. At s -> 0 this tends to the Euclidean angle
+ * (n - 2) * pi / n; it decreases monotonically to 0 as s grows.
+ *
+ * Split the polygon's isoceles centre-vertex-vertex triangle into two right
+ * triangles (centre, edge midpoint, vertex). The right triangle has angle
+ * pi / n at the centre and legs apothem (adjacent) and s / 2 (opposite), so
+ * the half vertex angle beta satisfies cos(beta) = tanh(s / 2) / tanh(R),
+ * with R the circumradius, sinh(R) = sinh(s / 2) / sin(pi / n).
+ */
+export function hyperbolicInteriorAngle(s: number, n: number): number {
+  const R = Math.asinh(Math.sinh(s / 2) / Math.sin(PI_H / n));
+  const cosBeta = Math.tanh(s / 2) / Math.tanh(R);
+  return 2 * Math.acos(Math.max(-1, Math.min(1, cosBeta)));
+}
+
+/**
+ * Result of solving for the side length of a cycle of regular polygons.
+ * On success `ok` is true and `sideLength` is the common hyperbolic side
+ * length at which the `sides[i]`-gons meet around a vertex with their
+ * interior angles summing to exactly 2 * pi. On failure `ok` is false and
+ * `reason` explains why.
+ */
+export interface CycleSideLengthResult {
+  ok: boolean;
+  sideLength?: number;
+  reason?: string;
+}
+
+/**
+ * The hyperbolic side length at which the given cycle of regular polygons
+ * tiles around a vertex: a set of side counts `sides` (e.g. [4,4,4,4,4])
+ * whose regular n-gons meet at a common vertex with the angles between
+ * consecutive edges summing to exactly 2 * pi. The value is unique when it
+ * exists because the angle sum decreases monotonically with the side length
+ * (from the Euclidean sum at s -> 0 toward 0 as s grows).
+ *
+ * Returns `{ ok: false, reason }` when no such length exists: when the
+ * Euclidean angle sum is already <= 2 * pi (the cycle tiles or overlaps the
+ * Euclidean plane, e.g. [4,4,4,4]), or when the input is malformed. Order
+ * is ignored (a vertex cycle has no distinguished starting polygon).
+ */
+export function hyperbolicCycleSideLength(
+  sides: number[],
+): CycleSideLengthResult {
+  if (!Array.isArray(sides) || sides.length < 3) {
+    return {
+      ok: false,
+      reason: "a cycle needs at least three polygons (three integers)",
+    };
+  }
+  for (const n of sides) {
+    if (!Number.isInteger(n) || n < 3) {
+      return {
+        ok: false,
+        reason: `every polygon needs an integer side count >= 3 (got ${n})`,
+      };
+    }
+  }
+  // Euclidean angle sum: the limit as the side length -> 0. A cycle can only
+  // close hyperbolically when its polygons are, in Euclidean terms, too
+  // "fat" to fit around a vertex (sum > 2 * pi); otherwise it already fits
+  // (sum == 2 * pi, e.g. [4,4,4,4]) or overlaps (sum < 2 * pi).
+  const euclid = sides.reduce((acc, n) => acc + ((n - 2) * PI_H) / n, 0);
+  const target = 2 * PI_H;
+  if (!(euclid > target)) {
+    return {
+      ok: false,
+      reason:
+        `angles already sum to ${euclid.toFixed(6)} <= 2*pi = ${target.toFixed(6)} ` +
+        "with zero side length (the Euclidean cycle already tiles or overlaps)",
+    };
+  }
+  const sum = (s: number): number =>
+    sides.reduce((acc, n) => acc + hyperbolicInteriorAngle(s, n), 0);
+  // sum(s) is continuous and strictly decreasing, sum(0+) = euclid > 2pi and
+  // sum(inf) = 0 < 2pi, so a unique root exists; bisection converges fast.
+  let lo = 1e-12;
+  let hi = 1;
+  while (sum(hi) > target) hi *= 2;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    if (sum(mid) > target) lo = mid;
+    else hi = mid;
+  }
+  return { ok: true, sideLength: (lo + hi) / 2 };
+}
+
+/**
  * Options for HyperbolicGeometry.
  *
  * eps: tolerance used for degeneracy checks and overlap decisions.

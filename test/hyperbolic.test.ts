@@ -2,6 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { HyperbolicGeometry } from "../src/hyperbolic.js";
+import {
+  hyperbolicCycleSideLength,
+  hyperbolicInteriorAngle,
+} from "../src/hyperbolic.js";
 import { InvalidPolygonError } from "../src/types.js";
 import type { Vec2 } from "../src/types.js";
 
@@ -303,5 +307,115 @@ describe("area and perimeter", () => {
     const [a, b] = seed(s);
     const expected = (p - 2) * Math.PI - p * ((2 * Math.PI) / q);
     assert.ok(Math.abs(G.area(a, b, p) - expected) < 1e-9);
+  });
+});
+
+describe("hyperbolicInteriorAngle", () => {
+  it("tends to the Euclidean angle (n-2)pi/n as the side length -> 0", () => {
+    for (const n of [3, 4, 5, 7, 12]) {
+      const euclid = ((n - 2) * Math.PI) / n;
+      assert.ok(
+        Math.abs(hyperbolicInteriorAngle(1e-7, n) - euclid) < 1e-6,
+        "n=" + n,
+      );
+    }
+  });
+
+  it("matches the geometry's area-derived interior angle", () => {
+    const n = 7;
+    const side = 1.2;
+    const [a, b] = seed(side);
+    // Gauss-Bonnet: area = (n - 2)pi - n * alpha => alpha from the area.
+    const fromArea = ((n - 2) * Math.PI - G.area(a, b, n)) / n;
+    assert.ok(
+      Math.abs(hyperbolicInteriorAngle(side, n) - fromArea) < 1e-12,
+    );
+  });
+
+  it("decreases monotonically with the side length", () => {
+    let prev = hyperbolicInteriorAngle(0.01, 5);
+    for (const s of [0.1, 0.5, 1, 2, 5, 20]) {
+      const cur = hyperbolicInteriorAngle(s, 5);
+      assert.ok(cur < prev, "s=" + s);
+      prev = cur;
+    }
+  });
+});
+
+describe("hyperbolicCycleSideLength", () => {
+  /** The side length of a successful result, or a test failure. */
+  const okLength = (sides: number[]): number => {
+    const r = hyperbolicCycleSideLength(sides);
+    assert.equal(r.ok, true, sides.join(",") + " " + (r.reason ?? ""));
+    assert.ok(typeof r.sideLength === "number");
+    return r.sideLength;
+  };
+
+  it("solves [4,4,4,4,4] to the known pentagon-square length", () => {
+    const len = okLength([4, 4, 4, 4, 4]);
+    assert.ok(Math.abs(len - 1.2537393258123561) < 1e-9);
+  });
+
+  it("solves [3,4,4,7] to the known length", () => {
+    const len = okLength([3, 4, 4, 7]);
+    assert.ok(Math.abs(len - 0.3644) < 1e-3);
+  });
+
+  it("the interior angles sum to exactly 2*pi at the returned length", () => {
+    for (const cycle of [
+      [4, 4, 4, 4, 4],
+      [3, 4, 4, 7],
+      [3, 3, 3, 3, 3, 3, 3],
+      [3, 7, 7, 7],
+      [5, 5, 5, 5],
+    ]) {
+      const len = okLength(cycle);
+      const sum = cycle.reduce(
+        (acc, n) => acc + hyperbolicInteriorAngle(len, n),
+        0,
+      );
+      assert.ok(
+        Math.abs(sum - 2 * Math.PI) < 1e-9,
+        cycle.join(",") + " sum=" + sum,
+      );
+    }
+  });
+
+  it("fails when the Euclidean angles already sum to <= 2*pi", () => {
+    for (const cycle of [[4, 4, 4, 4], [6, 6, 6], [3, 3, 3, 3, 3, 3], [3, 7, 7]]) {
+      const r = hyperbolicCycleSideLength(cycle);
+      assert.equal(r.ok, false, cycle.join(","));
+    }
+  });
+
+  it("rejects malformed cycles", () => {
+    assert.equal(hyperbolicCycleSideLength([]).ok, false);
+    assert.equal(hyperbolicCycleSideLength([4, 4]).ok, false);
+    assert.equal(hyperbolicCycleSideLength([4, 4, 4.5]).ok, false);
+    assert.equal(hyperbolicCycleSideLength([4, 4, 2]).ok, false);
+  });
+
+  it("is order-independent", () => {
+    const a = okLength([3, 4, 4, 7]);
+    const b = okLength([7, 4, 3, 4]);
+    assert.ok(Math.abs(a - b) < 1e-12);
+  });
+
+  it("reproduces the {p,q} closed form for q copies of a p-gon", () => {
+    // A {p,q} tiling has q regular p-gons around each vertex, so the cycle
+    // [p (x q)] must solve to the triangle-group length
+    // 2 * acosh(cos(pi/p) / sin(pi/q)) — an independent closed form.
+    for (const [p, q] of [
+      [3, 7], [3, 8], [4, 5], [4, 6], [5, 4],
+      [5, 5], [5, 6], [6, 4], [7, 3], [7, 4],
+    ]) {
+      const cycle = new Array(q).fill(p);
+      const len = okLength(cycle);
+      const closed = 2 * Math.acosh(Math.cos(Math.PI / p) / Math.sin(Math.PI / q));
+      assert.ok(
+        Math.abs(len - closed) < 1e-12,
+        `{${p},${q}} cycle=${len} closed=${closed}`,
+      );
+    }
   });
 });

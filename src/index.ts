@@ -12,6 +12,11 @@ export type { EuclideanOptions } from "./euclidean.js";
 
 export { HyperbolicGeometry } from "./hyperbolic.js";
 export type { HyperbolicOptions } from "./hyperbolic.js";
+export {
+  hyperbolicInteriorAngle,
+  hyperbolicCycleSideLength,
+} from "./hyperbolic.js";
+export type { CycleSideLengthResult } from "./hyperbolic.js";
 
 export {
   TD_COLOURS,

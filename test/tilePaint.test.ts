@@ -126,6 +126,8 @@ type Page = {
   /** Type a single key through the page's keydown handler. */
   key: (k: string, code?: string, shiftKey?: boolean) => void;
   pointer: (type: string, x: number, y: number) => void;
+  /** Mark an element as the document's active (focused) element. */
+  focus: (el: StubEl | null) => void;
 };
 
 function mountPage(): Page {
@@ -133,6 +135,7 @@ function mountPage(): Page {
   const doc = new StubEl("document") as StubEl & {
     getElementById(id: string): StubEl | null;
     createElement(tag: string): StubEl;
+    activeElement: StubEl | null;
   };
   const els = new Map<string, StubEl>();
   for (const id of [
@@ -144,6 +147,9 @@ function mountPage(): Page {
     els.set(id, new StubEl(id));
   }
   doc.getElementById = (id: string) => els.get(id) ?? null;
+  // A real document has an activeElement (the focused control); the page uses
+  // it to avoid overwriting a box the user is typing in. Default to none.
+  doc.activeElement = null;
   // Elements the page builds itself (the drag layer) are looked up by the
   // id the page gave them, exactly like the real document.
   const created = new Map<string, StubEl>();
@@ -231,6 +237,7 @@ function mountPage(): Page {
       surface().dispatchEvent(ev);
       win.dispatchEvent(ev);
     },
+    focus: (el: StubEl | null) => { doc.activeElement = el; },
   };
 }
 
@@ -1289,6 +1296,9 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
   function sideBox(p: Page): StubEl {
     return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-side")!;
   }
+  function cycleBox(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-cycle")!;
+  }
 
   it("sits in the expert panel, not the floating toolbar", () => {
     const p = mountPage();
@@ -1496,5 +1506,151 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     assert.ok(Math.abs(Number(slider(p).value) - 0.25) < 1e-12, "the slider starts at 0.25");
     assert.equal(sideBox(p).value, "0.25", "the box starts at 0.25");
     assert.equal(g.TilePaint.sideLength, 0.25);
+  });
+
+  it("reveals a cycle box, hidden until the box is checked", () => {
+    const p = mountPage();
+    const c = cycleBox(p);
+    assert.ok(c, "there is a cycle box");
+    assert.equal(c.type, "text");
+    assert.equal(c.hidden, true, "the cycle box is hidden while Euclidean");
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(cycleBox(p).hidden, false, "the cycle box appears when checked");
+  });
+
+  it("a valid cycle sets the exact side length and enables hyperbolic", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    // Start Euclidean to confirm the box turns the plane on.
+    cycleBox(p).value = "4,4,4,4,4";
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.hyperbolic, true, "a valid cycle switches to hyperbolic");
+    assert.equal(g.TilePaint.geometryName, "hyperbolic");
+    assert.ok(Math.abs(g.TilePaint.sideLength - 1.2537393258123561) < 1e-9,
+      "the side length is solved: " + g.TilePaint.sideLength);
+    // The exact length is written to the value box (full precision).
+    assert.equal(Number(sideBox(p).value), g.TilePaint.sideLength);
+    assert.equal(menu(p).value, "manual", "a cycle length reads manual");
+    assert.equal(g.TilePaint.sideCycleInvalid, false, "the box is not flagged invalid");
+  });
+
+  it("a second cycle example [3,4,4,7] solves to the known length", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    cycleBox(p).value = "3, 4, 4, 7";
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.ok(Math.abs(g.TilePaint.sideLength - 0.3644) < 1e-3,
+      "the side length is ~0.3644: " + g.TilePaint.sideLength);
+    assert.equal(g.TilePaint.sideCycleInvalid, false);
+    // The seed line reflects the solved side length.
+    assert.ok(Math.abs(g.TilePaint.seedHalfLength - Math.tanh(g.TilePaint.sideLength / 4)) < 1e-12,
+      "the seed follows the cycle length");
+  });
+
+  it("a cycle whose angles cannot reach 2*pi is rejected, leaving the length", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    menu(p).value = "{4,5}";
+    menu(p).dispatchEvent({ type: "change" });
+    const before = g.TilePaint.sideLength;
+    cycleBox(p).value = "4,4,4,4"; // Euclidean: angles already sum to 2*pi
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideCycleInvalid, true, "the cycle box is flagged invalid");
+    assert.equal(g.TilePaint.sideLength, before, "the side length is unchanged");
+    assert.equal(p.expertError.hidden, false, "an error reason is shown");
+    assert.match(p.expertError.textContent, /2\*pi/);
+  });
+
+  it("clearing the cycle box leaves the current length untouched", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    menu(p).value = "{4,5}";
+    menu(p).dispatchEvent({ type: "change" });
+    const before = g.TilePaint.sideLength;
+    cycleBox(p).value = "";
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideLength, before, "an empty cycle does nothing");
+    assert.equal(g.TilePaint.sideCycleInvalid, false, "an empty cycle is not an error");
+  });
+
+  it("abandoning a rejected cycle through another control clears its flag and error", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    cycleBox(p).value = "4,4,4,4"; // rejected
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideCycleInvalid, true, "flagged invalid after the rejection");
+    assert.equal(p.expertError.hidden, false, "the reason is shown");
+    // Picking a preset abandons the cycle: the flag and reason go away.
+    menu(p).value = "{4,5}";
+    menu(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideCycleInvalid, false, "the flag clears on the menu");
+    assert.equal(p.expertError.hidden, true, "the reason clears on the menu");
+    // ... and typing a value in the box abandons it too.
+    cycleBox(p).value = "4,4,4,4";
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideCycleInvalid, true, "flagged again");
+    sideBox(p).value = "1.5";
+    sideBox(p).dispatchEvent({ type: "input" });
+    assert.equal(g.TilePaint.sideCycleInvalid, false, "the flag clears on the value box");
+    assert.equal(p.expertError.hidden, true, "the reason clears on the value box");
+  });
+
+  it("a non-positive box value leaves the parameter valid and snaps back on commit", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    menu(p).value = "{4,5}";
+    menu(p).dispatchEvent({ type: "change" });
+    // The box is focused (a real browser condition): typing does not get
+    // overwritten mid-edit by syncGeometryControls.
+    p.focus(sideBox(p));
+    sideBox(p).value = "0";
+    sideBox(p).dispatchEvent({ type: "input" });
+    assert.equal(sideBox(p).value, "0", "the typed text is kept while focused");
+    assert.ok(g.TilePaint.sideLength > 0, "the parameter stays positive");
+    // Committing (blur / Enter) snaps the box back to the effective value.
+    sideBox(p).dispatchEvent({ type: "change" });
+    assert.equal(Number(sideBox(p).value), g.TilePaint.sideLength, "the box matches the parameter");
+    assert.notEqual(sideBox(p).value, "0", "the invalid text is replaced on commit");
+    // A valid value typed afterwards is honoured exactly, un-snapped.
+    sideBox(p).value = "1.7";
+    sideBox(p).dispatchEvent({ type: "input" });
+    sideBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideLength, 1.7, "a valid value is honoured");
+    assert.equal(sideBox(p).value, "1.7", "a valid committed value is left as typed");
+    p.focus(null);
+  });
+
+  it("a cycle length above the slider range is kept in full (not clamped)", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    // Twenty-two triangles solve to ~3.86, past the slider's 2.5 max.
+    const sides = new Array(22).fill(3);
+    const expected = g.TilePaint.cycleSideLength(sides).sideLength;
+    assert.ok(expected > 2.5, "the solved length exceeds the slider range: " + expected);
+    cycleBox(p).value = sides.join(",");
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideLength, expected, "the exact (unclamped) length is used");
+    assert.equal(sideBox(p).value, String(expected), "the value box holds the exact length");
+    // The unclamped length survives a trip through the Euclidean plane: the
+    // slider's thumb pins at its max, but the parameter is untouched.
+    box(p).checked = false;
+    box(p).dispatchEvent({ type: "change" });
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideLength, expected, "the length survives the toggle");
+    assert.equal(sideBox(p).value, String(expected), "the box still holds it");
   });
 });

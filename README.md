@@ -101,6 +101,16 @@ polyline of the curved edges for rendering and the curved-shape tests.
 `add`/`defaultCurrent` accept a `halfLength` so the seed line can span any
 hyperbolic side length (`defaultCurrent(geom, tanh(side / 4))`).
 
+`hyperbolicInteriorAngle(s, n)` is the interior angle of a regular `n`-gon
+of side `s`; it decreases from the Euclidean `(n − 2)π/n` at `s → 0` toward
+`0` as `s` grows. `hyperbolicCycleSideLength(sides)` inverts it: given the
+side counts of the polygons meeting around a vertex (e.g. `[4, 4, 4, 4, 4]`),
+it returns the common side length for which their interior angles sum to
+exactly `2π` — the length of the corresponding regular tiling. It returns
+`{ ok: false, reason }` when no such length exists, i.e. when the Euclidean
+angle sum is already `≤ 2π` (the cycle tiles or overlaps the Euclidean
+plane, e.g. `[4, 4, 4, 4]`).
+
 ## Polygon attributes: `direction` and `colour`
 
 Each `RegularPolygon` carries two mutable integer indices:

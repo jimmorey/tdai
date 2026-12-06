@@ -36,9 +36,10 @@
  *    polygon: outline, a racetrack around its active edge, solid
  *    when the trail is on and hatched when off, tinted by its colour.
  *  - The expert panel's geometry bar offers a "hyperbolic" checkbox that
- *    reveals a {p,q} menu; its value is the regular tiling's side length
- *    (1 while Euclidean, the closed-form {p,q} length in the hyperbolic
- *    plane).
+ *    reveals a {p,q} menu, a visual side-length slider, an exact side-length
+ *    box, and a cycle box; the value is the regular tiling's side length
+ *    (1 while Euclidean, the closed-form {p,q} length or the solved cycle
+ *    length in the hyperbolic plane).
  *
  * The page inlines the compiled sources (see bundle.js) so it runs
  * straight from file://.
@@ -202,6 +203,17 @@ const page = (script: string) => `<!DOCTYPE html>
     border: 1px solid #cbd5e1; background: #fff; color: #334155;
   }
   .geom-value[hidden] { display: none; }
+  /* The cycle box: a comma-separated list of polygon side counts whose
+     common hyperbolic side length is solved for (e.g. "4,4,4,4,4"). */
+  .geom-cycle {
+    display: block; box-sizing: border-box; width: 100%; margin-top: 4px;
+    font: inherit; font-size: 11px; font-family: ui-monospace, monospace;
+    padding: 3px 6px; border-radius: 6px;
+    border: 1px solid #cbd5e1; background: #fff; color: #334155;
+  }
+  .geom-cycle[hidden] { display: none; }
+  /* The cycle box turns red while its contents are not a valid cycle. */
+  .geom-cycle.is-invalid { border-color: #dc2626; background: #fef2f2; }
   /* The status line is hidden; it is kept only to surface an error. */
   #status { display: none; }
   #status.error {
@@ -1307,6 +1319,19 @@ const pageBodyRest = `
   const expertScript = document.getElementById("expert-script");
   const expertError = document.getElementById("expert-error");
 
+  // Show / hide a message in the expert panel's error line. Used by the
+  // cycle box to report an invalid polygon set without disturbing the rest.
+  function showError(msg) {
+    if (!expertError) return;
+    expertError.textContent = msg;
+    expertError.hidden = false;
+  }
+  function clearError() {
+    if (!expertError) return;
+    expertError.textContent = "";
+    expertError.hidden = true;
+  }
+
   function toggleExpert() {
     const open = !expertPanel.classList.contains("is-open");
     expertPanel.classList.toggle("is-open", open);
@@ -2028,6 +2053,7 @@ const pageBodyRest = `
   let hyperbolicSelect = null;
   let hyperbolicRange = null;
   let hyperbolicBox = null;
+  let hyperbolicCycle = null;
   let hyperbolicSideLength = 1;
 
   // The side length the geometry consumes: 1 in the Euclidean case, the
@@ -2055,19 +2081,74 @@ const pageBodyRest = `
     }
   }
 
-  // Parse and clamp a candidate side length; returns null for non-numbers.
+  // Parse a candidate side length; returns null for non-numbers or values
+  // that are not strictly positive. The value box is the source of truth and
+  // is NOT clamped to the slider's range: a solved cycle can legitimately
+  // exceed it (the slider only clamps its own displayed thumb).
   function parseSideLength(raw) {
     const v = Number(raw);
-    if (!isFinite(v)) return null;
-    return Math.min(HYPERBOLIC_SIDE_MAX, Math.max(HYPERBOLIC_SIDE_MIN, v));
+    if (!isFinite(v) || v <= 0) return null;
+    return v;
   }
 
+  // Parse a cycle string ("4,4,4,4,4") into an integer side-count list.
+  // Returns null when empty; otherwise an array that may include non-integer
+  // or out-of-range entries (the solver rejects those with a reason).
+  function parseCycle(raw) {
+    const parts = String(raw)
+      .split(",")
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+    if (parts.length === 0) return null;
+    return parts.map((t) => Number(t));
+  }
+
+  // Clear a cycle rejection (its red flag and its error message) once the
+  // user abandons the cycle through another control.
+  function resetCycleStatus() {
+    if (hyperbolicCycle) hyperbolicCycle.classList.remove("is-invalid");
+    clearError();
+  }
+
+  // Solve the cycle box for its common hyperbolic side length. On success,
+  // switch to the hyperbolic plane, write the exact length into the value
+  // box, and mark the menu "manual". On failure, flag the box and surface
+  // the reason. Either way the box keeps the user's text.
+  function onGeometryCycle() {
+    const sides = parseCycle(hyperbolicCycle ? hyperbolicCycle.value : "");
+    if (sides === null) {
+      if (hyperbolicCycle) hyperbolicCycle.classList.remove("is-invalid");
+      return; // empty box: nothing to do
+    }
+    const result = T.hyperbolicCycleSideLength(sides);
+    if (!result.ok) {
+      if (hyperbolicCycle) hyperbolicCycle.classList.add("is-invalid");
+      showError("cycle: " + (result.reason || "no side length"));
+      return;
+    }
+    if (hyperbolicCycle) hyperbolicCycle.classList.remove("is-invalid");
+    clearError();
+    // The solved length is exact and may exceed the slider's range; the box
+    // is authoritative, so it is used verbatim (the slider clamps only its
+    // own thumb).
+    if (hyperbolicBox) hyperbolicBox.value = String(result.sideLength);
+    if (hyperbolicSelect) hyperbolicSelect.value = "manual";
+    // A valid cycle implies the hyperbolic plane; enable it if it is off.
+    if (hyperbolicCheckbox && !hyperbolicCheckbox.checked) {
+      hyperbolicCheckbox.checked = true;
+    }
+    updateGeometryGroup(true);
+  }
+
+  // Refresh the geometry controls. The length is read from the value box
+  // (authoritative, no clamp) or the menu preset.
   function updateGeometryGroup(rerun) {
     if (!hyperbolicSelect) return;
     const on = !!(hyperbolicCheckbox && hyperbolicCheckbox.checked);
     hyperbolicSelect.hidden = !on;
     if (hyperbolicRange) hyperbolicRange.hidden = !on;
     if (hyperbolicBox) hyperbolicBox.hidden = !on;
+    if (hyperbolicCycle) hyperbolicCycle.hidden = !on;
     if (on) {
       hyperbolicSideLength = hyperbolicBox
         ? (parseSideLength(hyperbolicBox.value) ?? sideLengthFor(hyperbolicSelect.value))
@@ -2085,6 +2166,7 @@ const pageBodyRest = `
   function onGeometryMenu() {
     const len = sideLengthFor(hyperbolicSelect.value);
     if (hyperbolicBox) hyperbolicBox.value = String(len);
+    resetCycleStatus();
     updateGeometryGroup(true);
   }
 
@@ -2093,13 +2175,17 @@ const pageBodyRest = `
   function onGeometrySlider() {
     if (hyperbolicBox) hyperbolicBox.value = hyperbolicRange.value;
     if (hyperbolicSelect) hyperbolicSelect.value = "manual";
+    resetCycleStatus();
     updateGeometryGroup(true);
   }
 
   // The box changed: the value is exact and hand-picked, so the menu reads
-  // "manual" and the geometry follows the box.
+  // "manual" and the geometry follows the box. A box value that is not a
+  // valid positive length (junk, 0, negative) leaves the parameter on the
+  // menu preset; syncGeometryControls rewrites the box to that value on blur.
   function onGeometryBox() {
     if (hyperbolicSelect) hyperbolicSelect.value = "manual";
+    resetCycleStatus();
     updateGeometryGroup(true);
   }
 
@@ -2157,15 +2243,42 @@ const pageBodyRest = `
     box2.spellcheck = false;
     host.appendChild(box2);
 
-    box.addEventListener("change", () => updateGeometryGroup(true));
+    // The cycle box: a comma-separated list of polygon side counts whose
+    // common hyperbolic side length is solved for and written into the value
+    // box above (e.g. "4,4,4,4,4"). An invalid cycle flags the box red and
+    // reports why; the value box is left untouched.
+    const cyc = document.createElement("input");
+    cyc.type = "text";
+    cyc.className = "geom-cycle";
+    cyc.id = "hyperbolic-cycle";
+    cyc.placeholder = "cycle, e.g. 4,4,4,4,4";
+    cyc.hidden = true;
+    cyc.spellcheck = false;
+    host.appendChild(cyc);
+
+    box.addEventListener("change", () => { resetCycleStatus(); updateGeometryGroup(true); });
     sel.addEventListener("change", () => onGeometryMenu());
     range.addEventListener("input", () => onGeometrySlider());
     box2.addEventListener("input", () => onGeometryBox());
+    // On commit (blur / Enter), snap an invalid box (junk, 0, negative) back
+    // to the effective length so the text never diverges from the parameter.
+    box2.addEventListener("change", () => {
+      if (box2 && parseSideLength(box2.value) === null) {
+        box2.value = String(hyperbolicSideLength);
+      }
+    });
+    // The cycle box commits on change (blur / Enter), not on every keystroke:
+    // a half-typed list would otherwise flash errors as it is entered.
+    cyc.addEventListener("change", () => onGeometryCycle());
+    cyc.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { onGeometryCycle(); cyc.blur(); }
+    });
 
     hyperbolicCheckbox = box;
     hyperbolicSelect = sel;
     hyperbolicRange = range;
     hyperbolicBox = box2;
+    hyperbolicCycle = cyc;
     updateGeometryGroup();
     return host;
   }
@@ -2653,6 +2766,9 @@ const pageBodyRest = `
     },
     // The exact side-length box's raw string value (full precision).
     get sideBox() { return hyperbolicBox ? hyperbolicBox.value : null; },
+    // The cycle box's raw string value and whether it is flagged invalid.
+    get sideCycle() { return hyperbolicCycle ? hyperbolicCycle.value : null; },
+    get sideCycleInvalid() { return !!(hyperbolicCycle && hyperbolicCycle.classList.contains("is-invalid")); },
     get geometryName() { return makeGeometry().name; },
     get seedHalfLength() { return seedHalfLength(); },
     setHyperbolic: (on) => { if (hyperbolicCheckbox) { hyperbolicCheckbox.checked = !!on; updateGeometryGroup(true); } },
@@ -2673,7 +2789,15 @@ const pageBodyRest = `
       hyperbolicBox.value = String(v);
       onGeometryBox();
     },
+    // Type a cycle into the cycle box the way a user would.
+    setSideCycle: (v) => {
+      if (!hyperbolicCycle) return;
+      hyperbolicCycle.value = String(v);
+      onGeometryCycle();
+    },
     sideLengthFor: (opt) => sideLengthFor(opt),
+    // The library cycle solver, exposed for the DOM tests.
+    cycleSideLength: (sides) => T.hyperbolicCycleSideLength(sides),
     // The current polygon at the caret (the live one a drag colours from).
     get current() { return model && model.current ? { n: model.current.n, colour: model.current.colour } : null; },
     // Every stored tile: side count, colour and centre (world coords).
