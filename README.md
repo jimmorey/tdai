@@ -91,6 +91,16 @@ set.toSpecs(); // export encodings for serialization
 `circumcenter`, `circumradius`, `inradius`, `edgeLength`, `area`,
 `perimeter`, `containsPoint` (strict interior), `validate`.
 
+**`HyperbolicGeometry`** — the same surface on the hyperbolic plane in the
+Poincaré-disk model (points live in the open unit disk; the unit circle is
+the ideal boundary). Edges are geodesic arcs, so `edgeLength` is the
+hyperbolic side length `d(a, b) = 2·atanh(|b − a| / |1 − conj(a)b|)` and
+`vertices` places the corners on the hyperbolic circumcircle
+(`sinh R = sinh(s/2) / sin(π/n)`); `boundary(a, b, n)` returns a dense
+polyline of the curved edges for rendering and the curved-shape tests.
+`add`/`defaultCurrent` accept a `halfLength` so the seed line can span any
+hyperbolic side length (`defaultCurrent(geom, tanh(side / 4))`).
+
 ## Polygon attributes: `direction` and `colour`
 
 Each `RegularPolygon` carries two mutable integer indices:
@@ -345,7 +355,7 @@ regenerated from the built library with `npm run tester`.
 ## Roadmap
 
 - [ ] Spherical geometry (`SphericalGeometry`)
-- [ ] Hyperbolic geometry, Poincare disk (`HyperbolicGeometry`)
+- [x] Hyperbolic geometry, Poincare disk (`HyperbolicGeometry`)
 - [ ] Quotient geometries: torus, Mobius strip (wrap-aware index + tile lifting)
 - [x] `PolygonSet` serialization: `toRecords()` / `loadRecords()`
 - [ ] R-tree bulk packing on load (currently sequential inserts)

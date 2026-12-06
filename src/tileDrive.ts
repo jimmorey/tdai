@@ -7,7 +7,7 @@ import {
 } from "./colours.js";
 import { PolygonSet } from "./polygonSet.js";
 import { RegularPolygon, UNATTACHED_ID } from "./polygon.js";
-import type { BBox, PolySpec, Vec2 } from "./types.js";
+import type { BBox, Geometry, PolySpec, Vec2 } from "./types.js";
 
 /** Error for malformed tileDrive scripts. */
 export class TileDriveError extends Error {
@@ -63,14 +63,22 @@ export interface TileResult<P = Vec2> {
 
 /**
  * The default "current": the empty polygon (n = 2) spanning the line
- * (0.5, 0) -> (-0.5, 0). Unattached (id === UNATTACHED_ID).
+ * (halfLength, 0) -> (-halfLength, 0) in the geometry's own model
+ * coordinates. Unattached (id === UNATTACHED_ID).
+ *
+ * halfLength defaults to 0.5 — the classic unit-length Euclidean seed. A
+ * hyperbolic caller passes the disk half-length whose hyperbolic distance
+ * between the endpoints equals the desired side length: the endpoints sit
+ * at disk coordinates +/- tanh(sideLength / 4), so their hyperbolic
+ * separation is exactly sideLength.
  */
 export function defaultCurrent(
-  geometry: EuclideanGeometry = new EuclideanGeometry(),
+  geometry: Geometry<Vec2> = new EuclideanGeometry(),
+  halfLength = 0.5,
 ): RegularPolygon<Vec2> {
   return new RegularPolygon<Vec2>(
     UNATTACHED_ID,
-    { a: { x: 0.5, y: 0 }, b: { x: -0.5, y: 0 }, n: 2 },
+    { a: { x: halfLength, y: 0 }, b: { x: -halfLength, y: 0 }, n: 2 },
     geometry,
   );
 }

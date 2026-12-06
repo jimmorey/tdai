@@ -19,6 +19,7 @@ class StubEl {
   title = "";
   type = "";
   hidden = false;
+  checked = false;
   style: Record<string, string> = {};
   children: StubEl[] = [];
   listeners = new Map<string, Listener[]>();
@@ -103,6 +104,7 @@ type Page = {
   expertRun: StubEl;
   expertScript: StubEl;
   expertError: StubEl;
+  expertGeometry: StubEl;
   tokens: () => string[];
   cursor: () => number;
   pending: () => unknown;
@@ -137,7 +139,7 @@ function mountPage(): Page {
     "canvas", "stage", "code", "codewrap", "status", "empty-note", "readout",
     "toolbar", "banks", "pending-bank",
     "right-head", "expert-toggle", "expert-panel", "expert-head", "expert-run",
-    "expert-script", "expert-error",
+    "expert-script", "expert-error", "expert-geometry",
   ]) {
     els.set(id, new StubEl(id));
   }
@@ -206,6 +208,7 @@ function mountPage(): Page {
     expertRun: els.get("expert-run")!,
     expertScript: els.get("expert-script")!,
     expertError: els.get("expert-error")!,
+    expertGeometry: els.get("expert-geometry")!,
     tokens: () => [...g.TilePaint.tokens],
     cursor: () => g.TilePaint.cursor,
     pending: () => g.TilePaint.pending,
@@ -1266,5 +1269,232 @@ describe("TilePaint page: expert panel (full language input)", () => {
     });
     assert.equal(prevented, true, "the editor paste is handled");
     assert.equal(code(p), "4o5p");
+  });
+});
+
+describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu", () => {
+  // The geometry control lives inside the expert panel, not the palette.
+  function geometryHost(p: Page): StubEl {
+    return p.expertGeometry;
+  }
+  function box(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic")!;
+  }
+  function menu(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-config")!;
+  }
+  function slider(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-side-slider")!;
+  }
+  function sideBox(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-side")!;
+  }
+
+  it("sits in the expert panel, not the floating toolbar", () => {
+    const p = mountPage();
+    // The palette has no geometry group or hyperbolic control.
+    assert.ok(!walk(p.toolbar).some((e) => e.id === "hyperbolic"),
+      "the toolbar has no hyperbolic control");
+    const host = geometryHost(p);
+    assert.ok(host, "the expert panel hosts the geometry control");
+    const b = box(p);
+    assert.ok(b, "there is a checkbox");
+    assert.equal(b.type, "checkbox");
+    // Its caption reads "hyperbolic".
+    const label = walk(host).find((e) => e.className.includes("tb-check"))!;
+    assert.ok(walk(label).some((e) => e.textContent === "hyperbolic"), "the label reads hyperbolic");
+    // The menu starts hidden and is a <select>.
+    const m = menu(p);
+    assert.ok(m, "there is a dropdown menu");
+    assert.equal(m.hidden, true, "the menu is hidden while the box is unchecked");
+  });
+
+  it("the menu offers manual and every listed {p,q} configuration", () => {
+    const p = mountPage();
+    const opts = menu(p).children.map((o) => o.value);
+    assert.deepEqual(opts, [
+      "manual", "{3,7}", "{3,8}", "{4,5}", "{4,6}", "{5,4}", "{5,5}",
+      "{5,6}", "{6,4}", "{7,3}", "{7,4}",
+    ]);
+  });
+
+  it("checking the box shows the menu and switching to Euclidean resets to 1", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    assert.equal(g.TilePaint.hyperbolic, false);
+    assert.equal(g.TilePaint.sideLength, 1, "Euclidean side length is 1");
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(menu(p).hidden, false, "the menu appears when checked");
+    assert.equal(g.TilePaint.hyperbolic, true);
+    // Unchecking hides it again and the length returns to the Euclidean 1.
+    box(p).checked = false;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(menu(p).hidden, true);
+    assert.equal(g.TilePaint.sideLength, 1);
+  });
+
+  it("manual starts the side length at 0.25", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    menu(p).value = "manual";
+    menu(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideLength, 0.25);
+  });
+
+  it("a {p,q} choice computes 2 * acosh(cos(pi/p) / sin(pi/q))", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    const cases: Array<[string, number, number]> = [
+      ["{3,7}", 3, 7], ["{3,8}", 3, 8], ["{4,5}", 4, 5], ["{4,6}", 4, 6],
+      ["{5,4}", 5, 4], ["{5,5}", 5, 5], ["{5,6}", 5, 6], ["{6,4}", 6, 4],
+      ["{7,3}", 7, 3], ["{7,4}", 7, 4],
+    ];
+    for (const [opt, q1, q2] of cases) {
+      menu(p).value = opt;
+      menu(p).dispatchEvent({ type: "change" });
+      const expected = 2 * Math.acosh(Math.cos(Math.PI / q1) / Math.sin(Math.PI / q2));
+      assert.equal(g.TilePaint.sideLength, expected, opt + " side length");
+      // Every listed configuration lies inside the documented (0, 5) range.
+      assert.ok(expected > 0 && expected < 5, opt + " is between 0 and 5: " + expected);
+    }
+  });
+
+  it("checking the box switches the geometry from Euclidean to hyperbolic", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    assert.equal(g.TilePaint.geometryName, "euclidean", "Euclidean by default");
+    assert.equal(g.TilePaint.seedHalfLength, 0.5, "Euclidean seed half-length is 0.5");
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.geometryName, "hyperbolic", "the geometry switches");
+    // The seed line spans the chosen side length hyperbolically, so its
+    // endpoints sit at disk coordinates +/- tanh(sideLength / 4).
+    menu(p).value = "{4,5}";
+    menu(p).dispatchEvent({ type: "change" });
+    const side = 2 * Math.acosh(Math.cos(Math.PI / 4) / Math.sin(Math.PI / 5));
+    assert.ok(Math.abs(g.TilePaint.seedHalfLength - Math.tanh(side / 4)) < 1e-12,
+      "the seed reflects the {p,q} side length");
+    // Unchecking returns to Euclidean with the half-unit seed.
+    box(p).checked = false;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.geometryName, "euclidean");
+    assert.equal(g.TilePaint.seedHalfLength, 0.5);
+  });
+
+  it("running code in hyperbolic mode stores tiles inside the unit disk", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    menu(p).value = "{5,4}";
+    menu(p).dispatchEvent({ type: "change" });
+    p.key("5");
+    assert.equal(p.error(), null, "the script runs: " + (g.TilePaint.error && g.TilePaint.error.message));
+    const tiles = p.tiles();
+    assert.equal(tiles.length, 1, "one pentagon tile");
+    assert.equal(tiles[0].n, 5);
+    // Its centre lies strictly inside the unit disk.
+    assert.ok(Math.hypot(tiles[0].centre!.x, tiles[0].centre!.y) < 1, "centre is inside the disk");
+  });
+
+  it("reveals a side-length slider and box that are hidden until the box is checked", () => {
+    const p = mountPage();
+    const s = slider(p), b = sideBox(p);
+    assert.ok(s, "there is a slider");
+    assert.equal(s.type, "range");
+    assert.ok(b, "there is a side-length box");
+    assert.equal(b.type, "text");
+    assert.equal(s.hidden, true, "slider hidden while Euclidean");
+    assert.equal(b.hidden, true, "box hidden while Euclidean");
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(slider(p).hidden, false, "slider shown once hyperbolic");
+    assert.equal(sideBox(p).hidden, false, "box shown once hyperbolic");
+    // The slider's range comfortably covers the listed {p,q} lengths.
+    const r = (globalThis as any).TilePaint.sideSliderRange;
+    assert.ok(r.min > 0 && r.min < 0.25, "min is small but positive: " + r.min);
+    assert.ok(r.max >= 2.13, "max reaches past the longest {p,q}: " + r.max);
+  });
+
+  it("picking a {p,q} keeps the exact length, unrounded, in box and value", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    for (const [opt, q1, q2] of [["{3,7}", 3, 7], ["{4,5}", 4, 5], ["{5,6}", 5, 6]] as Array<[string, number, number]>) {
+      menu(p).value = opt;
+      menu(p).dispatchEvent({ type: "change" });
+      const expected = 2 * Math.acosh(Math.cos(Math.PI / q1) / Math.sin(Math.PI / q2));
+      // The exact (irrational) length survives to full double precision.
+      assert.equal(g.TilePaint.sideLength, expected, opt + " exact length");
+      assert.equal(Number(sideBox(p).value), expected, opt + " exact box value");
+      // A {5,6} length needs more than the slider's 0.001 resolution to
+      // stay exact — the box carries it regardless of the slider step.
+      assert.equal(sideBox(p).value, String(expected), opt + " box text is exact");
+    }
+  });
+
+  it("the slider is visual-only: dragging commits its value through the box", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    menu(p).value = "{4,5}";
+    menu(p).dispatchEvent({ type: "change" });
+    // Drag the slider to a hand-picked length: it writes into the box and
+    // the geometry follows, with the menu reading "manual".
+    slider(p).value = "1.234";
+    slider(p).dispatchEvent({ type: "input" });
+    assert.equal(g.TilePaint.sideLength, 1.234, "the length follows the slider");
+    assert.equal(sideBox(p).value, "1.234", "the slider writes the box");
+    assert.equal(menu(p).value, "manual", "a hand-picked length reads manual");
+    assert.ok(Math.abs(g.TilePaint.seedHalfLength - Math.tanh(1.234 / 4)) < 1e-12,
+      "the seed follows the value");
+    assert.equal(g.TilePaint.geometryName, "hyperbolic");
+  });
+
+  it("typing an exact value in the box sets the parameter to full precision", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    // An arbitrary high-precision length the slider could never represent.
+    const exact = 1.0905499064817867;
+    sideBox(p).value = String(exact);
+    sideBox(p).dispatchEvent({ type: "input" });
+    assert.equal(g.TilePaint.sideLength, exact, "the parameter is the exact value");
+    assert.equal(menu(p).value, "manual", "a typed value reads manual");
+    assert.ok(Math.abs(g.TilePaint.seedHalfLength - Math.tanh(exact / 4)) < 1e-15,
+      "the seed uses the exact value");
+  });
+
+  it("picking a {p,q} also positions the slider thumb near its length", () => {
+    const p = mountPage();
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    menu(p).value = "{3,8}";
+    menu(p).dispatchEvent({ type: "change" });
+    const expected = 2 * Math.acosh(Math.cos(Math.PI / 3) / Math.sin(Math.PI / 8));
+    // The slider reflects the length only within its step (visual aid).
+    assert.ok(Math.abs(Number(slider(p).value) - expected) <= 0.001,
+      "the slider thumb tracks the length");
+    // But the exact value is untouched by the slider's resolution.
+    assert.equal((globalThis as any).TilePaint.sideLength, expected);
+  });
+
+  it("manual starts both the slider and the box at 0.25 when first revealed", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(menu(p).value, "manual", "the menu starts on manual");
+    assert.ok(Math.abs(Number(slider(p).value) - 0.25) < 1e-12, "the slider starts at 0.25");
+    assert.equal(sideBox(p).value, "0.25", "the box starts at 0.25");
+    assert.equal(g.TilePaint.sideLength, 0.25);
   });
 });

@@ -10,6 +10,9 @@ export { InvalidPolygonError } from "./types.js";
 export { EuclideanGeometry } from "./euclidean.js";
 export type { EuclideanOptions } from "./euclidean.js";
 
+export { HyperbolicGeometry } from "./hyperbolic.js";
+export type { HyperbolicOptions } from "./hyperbolic.js";
+
 export {
   TD_COLOURS,
   TD_COLOUR_COUNT,

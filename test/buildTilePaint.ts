@@ -33,8 +33,12 @@
  *  - The code panel indents by brace nesting, wraps long lines, and moves
  *    the caret up/down/left/right like a text editor.
  *  - The caret position is mirrored on the canvas as a highlighted
- *    polygon: outline, an arrow along its active edge (direction), solid
+ *    polygon: outline, a racetrack around its active edge, solid
  *    when the trail is on and hatched when off, tinted by its colour.
+ *  - The expert panel's geometry bar offers a "hyperbolic" checkbox that
+ *    reveals a {p,q} menu; its value is the regular tiling's side length
+ *    (1 while Euclidean, the closed-form {p,q} length in the hyperbolic
+ *    plane).
  *
  * The page inlines the compiled sources (see bundle.js) so it runs
  * straight from file://.
@@ -169,6 +173,35 @@ const page = (script: string) => `<!DOCTYPE html>
   .tb-trail .tb-tglyph { fill: #111827; }
   .tb-trail.is-off .tb-surf { fill: #f8fafc; }
   .tb-trail.is-off .tb-hatchmark { display: block; opacity: .55; }
+  /* Geometry group: the hyperbolic toggle and its {p,q} side-length menu.
+     It lives inside the expert panel, so it lays out as a compact bar
+     under the panel head rather than a floating palette group. */
+  #expert-geometry { padding: 0 14px 6px; }
+  #expert-geometry:empty { display: none; }
+  .tb-check {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; color: #374151; cursor: pointer; user-select: none;
+    padding: 1px 0;
+  }
+  .tb-check input { margin: 0; cursor: pointer; }
+  .geom-select {
+    display: block; box-sizing: border-box; margin-top: 4px;
+    font: inherit; font-size: 11px; padding: 3px 6px; border-radius: 6px;
+    border: 1px solid #cbd5e1; background: #fff; color: #334155; cursor: pointer;
+  }
+  .geom-select[hidden] { display: none; }
+  .geom-range {
+    display: block; box-sizing: border-box; width: 100%; margin-top: 5px;
+    height: 18px; cursor: pointer; accent-color: #0ea5e9;
+  }
+  .geom-range[hidden] { display: none; }
+  .geom-value {
+    display: block; box-sizing: border-box; width: 100%; margin-top: 4px;
+    font: inherit; font-size: 11px; font-variant-numeric: tabular-nums;
+    padding: 3px 6px; border-radius: 6px;
+    border: 1px solid #cbd5e1; background: #fff; color: #334155;
+  }
+  .geom-value[hidden] { display: none; }
   /* The status line is hidden; it is kept only to surface an error. */
   #status { display: none; }
   #status.error {
@@ -283,6 +316,7 @@ const page = (script: string) => `<!DOCTYPE html>
       <span>expert input</span>
       <button id="expert-run" type="button" title="run this script (ctrl+enter)">run</button>
     </div>
+    <div id="expert-geometry"></div>
     <div id="expert-error" hidden></div>
     <textarea id="expert-script" spellcheck="false" placeholder="type a full tileDrive script..."></textarea>
   </div>
@@ -425,8 +459,9 @@ const pageBodyRest = `
     // append, framed by its own extents.
     let set = null, err = null;
     try {
-      set = new T.PolygonSet(new T.EuclideanGeometry());
-      T.execute(T.defaultCurrent(), simpleTokens(content).join(""), set);
+      const geom = makeGeometry();
+      set = new T.PolygonSet(geom);
+      T.execute(seedCurrent(geom), simpleTokens(content).join(""), set);
     } catch (e) { err = e; }
     if (err) {
       // A broken bank: show the error as a tiny red dot, no preview.
@@ -578,8 +613,9 @@ const pageBodyRest = `
       for (let i = 0; i < T.bank.length; i++) {
         if (typeof T.bank[i] === "string") T.bank[i] = T.bank[i].replace(/,/g, "<").replace(/\\./g, ">");
       }
-      const set = new T.PolygonSet(new T.EuclideanGeometry());
-      const r = T.execute(T.defaultCurrent(new T.EuclideanGeometry()), opText, set);
+      const geom = makeGeometry();
+      const set = new T.PolygonSet(geom);
+      const r = T.execute(seedCurrent(geom), opText, set);
       return simpleTokens(r.history);
     } catch (e) {
       return null;
@@ -656,6 +692,28 @@ const pageBodyRest = `
     }
   }
 
+  // ---- Geometry selection ------------------------------------------
+  // Euclidean by default; when the expert panel's "hyperbolic" checkbox is
+  // on, the Poincare-disk HyperbolicGeometry is used instead, with the
+  // side length chosen by the {p,q} menu. The seed line (the default
+  // current) is the geodesic of that side length: hyperbolically it spans
+  // the side length, so its endpoints sit at disk coordinates
+  // +/- tanh(sideLength / 4) (defaultCurrent's halfLength).
+  function makeGeometry() {
+    return hyperbolicCheckbox && hyperbolicCheckbox.checked
+      ? new T.HyperbolicGeometry()
+      : new T.EuclideanGeometry();
+  }
+  function seedHalfLength() {
+    if (hyperbolicCheckbox && hyperbolicCheckbox.checked) {
+      return Math.tanh(hyperbolicSideLength / 4);
+    }
+    return 0.5;
+  }
+  function seedCurrent(geometry) {
+    return T.defaultCurrent(geometry || makeGeometry(), seedHalfLength());
+  }
+
   // ---- Instrumented executor ---------------------------------------
   // A faithful re-implementation of the simple-language subset of
   // tileDrive's execute() over the editor's token stream: the tokens ARE
@@ -665,12 +723,12 @@ const pageBodyRest = `
   // writes x/v into the stream; it edits it into plain instructions instead
   // (see copyToBank / runBank), so the stream stays simple here.
   function interpret(script) {
-    const geometry = new T.EuclideanGeometry();
+    const geometry = makeGeometry();
     const set = new T.PolygonSet(geometry);
     const srcOf = new Map();
     const tokenStates = [];
 
-    let cur = T.defaultCurrent(geometry);
+    let cur = seedCurrent(geometry);
     const initial = {
       spec: cur.spec, geometry: geometry,
       direction: cur.direction, colour: cur.colour, leaveTrail: cur.leaveTrail,
@@ -807,9 +865,12 @@ const pageBodyRest = `
       minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY);
       maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
     }
-    // 10x10 world-unit minimum window centred on the origin.
-    const halfX = Math.max(5, -minX, maxX);
-    const halfY = Math.max(5, -minY, maxY);
+    // Minimum window centred on the origin: 10x10 world units in the
+    // Euclidean plane, or the whole unit Poincare disk when hyperbolic.
+    const hyperbolic = hyperbolicCheckbox && hyperbolicCheckbox.checked;
+    const minHalf = hyperbolic ? 1.05 : 5;
+    const halfX = Math.max(minHalf, -minX, maxX);
+    const halfY = Math.max(minHalf, -minY, maxY);
     const pad = 28;
     const availW = canvas.width / dpr - 2 * pad;
     const availH = canvas.height / dpr - 2 * pad;
@@ -829,9 +890,20 @@ const pageBodyRest = `
     return "rgb(" + c.r + "," + c.g + "," + c.b + ")";
   }
 
+  // The outline points of a polygon: its corner vertices, or — for a
+  // curved geometry such as the hyperbolic plane — a dense sampling of its
+  // geodesic boundary (so edges render as arcs, not chords).
+  function outlinePoints(poly) {
+    const geom = poly.geometry;
+    if (geom && typeof geom.boundary === "function") {
+      return geom.boundary(poly.spec.a, poly.spec.b, poly.n);
+    }
+    return poly.vertices;
+  }
+
   function tracePath(poly) {
     ctx.beginPath();
-    const vs = poly.vertices;
+    const vs = outlinePoints(poly);
     const s0 = toScreen(vs[0]);
     ctx.moveTo(s0[0], s0[1]);
     for (let i = 1; i < vs.length; i++) {
@@ -906,6 +978,18 @@ const pageBodyRest = `
   }
 
   function drawGrid() {
+    // Hyperbolic: the Poincare disk. The whole plane is the unit disk, so
+    // mark its boundary instead of a Cartesian grid.
+    if (hyperbolicCheckbox && hyperbolicCheckbox.checked) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(0,0,0,0.35)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(view.ox, view.oy, view.scale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
     // Faint unit grid around the origin to keep orientation.
     const s = view.scale;
     if (s < 12) return;
@@ -935,7 +1019,7 @@ const pageBodyRest = `
 
   // Build a RegularPolygon from a tokenStates snapshot.
   function polyFromState(state) {
-    return new T.RegularPolygon(T.UNATTACHED_ID, state.spec, state.geometry || new T.EuclideanGeometry(), {
+    return new T.RegularPolygon(T.UNATTACHED_ID, state.spec, state.geometry || makeGeometry(), {
       direction: state.direction, colour: state.colour, leaveTrail: state.leaveTrail,
     });
   }
@@ -1003,31 +1087,36 @@ const pageBodyRest = `
     ctx.stroke();
     ctx.restore();
 
-    // Direction arrow along the active edge.
+    // The active edge is marked by a thin racetrack: a stadium (obround)
+    // outline straddling the edge, its rounded ends capped just past each
+    // vertex. It shows WHICH side is active; being symmetric it does not
+    // encode the direction along the edge.
     if (p.n > 2) {
       const [from, to] = poly.edge();
       const a = toScreen(from), b = toScreen(to);
-      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
       let dx = b[0] - a[0], dy = b[1] - a[1];
       const len = Math.hypot(dx, dy) || 1;
       dx /= len; dy /= len;
-      const nx = -dy, ny = dx; // inward normal (toward centre)
-      const alen = Math.min(len, 34);
-      const tipX = mx + dx * alen / 2, tipY = my + dy * alen / 2;
+      const nx = -dy, ny = dx; // edge normal
+      const hw = 5;             // half the band thickness
+      const cap = 5;            // how far the rounded end reaches past a vertex
+      // Straight runs: the edge extended by cap at each end, offset to
+      // either side by hw. Semicircular caps join them at the ends.
+      const ax = a[0] - dx * cap, ay = a[1] - dy * cap;
+      const bx = b[0] + dx * cap, by = b[1] + dy * cap;
+      const start = Math.atan2(dy, dx);
       ctx.save();
-      ctx.strokeStyle = "#111827"; ctx.fillStyle = col;
-      ctx.lineWidth = 2.5; ctx.setLineDash([]);
-      // Arrow shaft offset toward the interior so it rides the highlight.
-      const off = Math.min(len / 6, 8);
-      const sx0 = mx - dx * alen / 2 + nx * off, sy0 = my - dy * alen / 2 + ny * off;
-      ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(tipX + nx * off, tipY + ny * off); ctx.stroke();
-      const hx = tipX + nx * off, hy = tipY + ny * off;
-      const ah = 8;
+      ctx.strokeStyle = "#111827";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.moveTo(hx, hy);
-      ctx.lineTo(hx - dx * ah + nx * ah * 0.6, hy - dy * ah + ny * ah * 0.6);
-      ctx.lineTo(hx - dx * ah - nx * ah * 0.6, hy - dy * ah - ny * ah * 0.6);
-      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.moveTo(ax + nx * hw, ay + ny * hw);
+      ctx.lineTo(bx + nx * hw, by + ny * hw);
+      ctx.arc(bx, by, hw, start + Math.PI / 2, start - Math.PI / 2, true);
+      ctx.lineTo(ax - nx * hw, ay - ny * hw);
+      ctx.arc(ax, ay, hw, start - Math.PI / 2, start + Math.PI / 2, true);
+      ctx.closePath();
+      ctx.stroke();
       ctx.restore();
     }
   }
@@ -1278,8 +1367,9 @@ const pageBodyRest = `
     const script = normalizeExpertBanks(expertScript.value);
     expertScript.value = script;
     try {
-      const set = new T.PolygonSet(new T.EuclideanGeometry());
-      const r = T.execute(T.defaultCurrent(), script, set);
+      const geom = makeGeometry();
+      const set = new T.PolygonSet(geom);
+      const r = T.execute(seedCurrent(geom), script, set);
       history = r.history;
     } catch (err) {
       expertError.textContent = "ERROR: " + (err && err.message ? err.message : String(err));
@@ -1359,13 +1449,16 @@ const pageBodyRest = `
 
   function hitTest(sx, sy) {
     const w = toWorld(sx, sy);
-    const geom = new T.EuclideanGeometry();
     // Topmost (last drawn) first.
     const list = storedPolys();
     for (let i = list.length - 1; i >= 0; i--) {
       const p = list[i].poly;
       if (p.n === 2) continue;
-      if (geom.containsPoint(w, p.vertices)) return { poly: p, src: list[i].src };
+      const geom = p.geometry;
+      const verts = typeof geom.boundary === "function"
+        ? geom.boundary(p.spec.a, p.spec.b, p.n)
+        : p.vertices;
+      if (geom.containsPoint(w, verts)) return { poly: p, src: list[i].src };
     }
     return null;
   }
@@ -1857,6 +1950,36 @@ const pageBodyRest = `
       'paint-order="stroke">t</text>');
   }
 
+  // ---- Geometry group: hyperbolic toggle + {p,q} side length --------
+  // A checkbox shows the hyperbolic vertex-configuration menu. The menu's
+  // value is the side length of the regular tiling's polygons: 1 in the
+  // Euclidean plane, and for a {p,q} triangle group it is the edge length
+  // 2 * acosh(cos(pi/p) / sin(pi/q)) (angular defect of the right triangle
+  // with angles pi/p, pi/q and pi/2). "manual" keeps a free 0.25 default.
+  const MANUAL_SIDE_LENGTH = 0.25;
+  // The slider's range: the smallest usable side length up to a little past
+  // the longest listed {p,q} ({5,6} ~ 2.13). tanh(SIDE_MAX / 4) stays well
+  // inside the unit disk, so any slider value is representable.
+  const HYPERBOLIC_SIDE_MIN = 0.05;
+  const HYPERBOLIC_SIDE_MAX = 2.5;
+  const HYPERBOLIC_SIDE_STEP = 0.001;
+  const HYPERBOLIC_OPTIONS = [
+    "manual",
+    "{3,7}", "{3,8}", "{4,5}", "{4,6}", "{5,4}", "{5,5}",
+    "{5,6}", "{6,4}", "{7,3}", "{7,4}",
+  ];
+  // Side length of a {p,q} tiling, or null for "manual" (not a {p,q}).
+  function pqSideLength(p, q) {
+    return 2 * Math.acosh(Math.cos(Math.PI / p) / Math.sin(Math.PI / q));
+  }
+  // Side length for a menu value: the fixed 0.25 default for "manual",
+  // otherwise the closed-form length of the chosen {p,q} configuration.
+  function sideLengthFor(option) {
+    const m = /^\\{(\\d+),(\\d+)\\}$/.exec(option);
+    if (!m) return MANUAL_SIDE_LENGTH;
+    return pqSideLength(Number(m[1]), Number(m[2]));
+  }
+
   function toolButton(spec) {
     const b = document.createElement("button");
     b.type = "button";
@@ -1894,6 +2017,157 @@ const pageBodyRest = `
       g.appendChild(row);
     }
     return g;
+  }
+
+  // The geometry control (a "hyperbolic" checkbox that reveals the {p,q}
+  // side-length menu) lives inside the expert panel, not the floating
+  // palette. The menu, the side-length slider and the side-length box are
+  // hidden until the box is checked; the page tracks the live side length
+  // (1 Euclidean; the box's value in hyperbolic).
+  let hyperbolicCheckbox = null;
+  let hyperbolicSelect = null;
+  let hyperbolicRange = null;
+  let hyperbolicBox = null;
+  let hyperbolicSideLength = 1;
+
+  // The side length the geometry consumes: 1 in the Euclidean case, the
+  // side-length box's value once hyperbolic is on.
+  //
+  // The BOX is the source of truth and holds an exact value at full
+  // precision (a {p,q} length is an irrational such as
+  // 1.0905499064817867 — it must not be rounded). Picking a menu entry
+  // writes that exact length into the box; typing in the box sets the value
+  // directly. The SLIDER is a visual aid only: its thumb is positioned from
+  // the exact value, and dragging it commits the slider's (coarse, stepped)
+  // value into the box. Changing any control re-runs the code.
+
+  // Position the slider thumb and the box text from the exact value. Only
+  // done while hyperbolic (in Euclidean mode the controls are hidden and
+  // keep their last hyperbolic value, so re-checking the box restores it).
+  function syncGeometryControls() {
+    const min = HYPERBOLIC_SIDE_MIN, max = HYPERBOLIC_SIDE_MAX;
+    if (hyperbolicRange) {
+      const v = Math.min(max, Math.max(min, hyperbolicSideLength));
+      hyperbolicRange.value = String(v);
+    }
+    if (hyperbolicBox && hyperbolicBox !== document.activeElement) {
+      hyperbolicBox.value = String(hyperbolicSideLength);
+    }
+  }
+
+  // Parse and clamp a candidate side length; returns null for non-numbers.
+  function parseSideLength(raw) {
+    const v = Number(raw);
+    if (!isFinite(v)) return null;
+    return Math.min(HYPERBOLIC_SIDE_MAX, Math.max(HYPERBOLIC_SIDE_MIN, v));
+  }
+
+  function updateGeometryGroup(rerun) {
+    if (!hyperbolicSelect) return;
+    const on = !!(hyperbolicCheckbox && hyperbolicCheckbox.checked);
+    hyperbolicSelect.hidden = !on;
+    if (hyperbolicRange) hyperbolicRange.hidden = !on;
+    if (hyperbolicBox) hyperbolicBox.hidden = !on;
+    if (on) {
+      hyperbolicSideLength = hyperbolicBox
+        ? (parseSideLength(hyperbolicBox.value) ?? sideLengthFor(hyperbolicSelect.value))
+        : sideLengthFor(hyperbolicSelect.value);
+      syncGeometryControls();
+    } else {
+      // Euclidean: the parameter is 1, but the hyperbolic controls keep
+      // their last value so re-checking the box restores it.
+      hyperbolicSideLength = 1;
+    }
+    if (rerun) { refresh(); scrollCaretIntoView(); }
+  }
+
+  // The menu picked a preset: write the exact {p,q} length into the box.
+  function onGeometryMenu() {
+    const len = sideLengthFor(hyperbolicSelect.value);
+    if (hyperbolicBox) hyperbolicBox.value = String(len);
+    updateGeometryGroup(true);
+  }
+
+  // The slider moved (visual aid): commit its value into the box. The
+  // value is hand-picked, so the menu reads "manual".
+  function onGeometrySlider() {
+    if (hyperbolicBox) hyperbolicBox.value = hyperbolicRange.value;
+    if (hyperbolicSelect) hyperbolicSelect.value = "manual";
+    updateGeometryGroup(true);
+  }
+
+  // The box changed: the value is exact and hand-picked, so the menu reads
+  // "manual" and the geometry follows the box.
+  function onGeometryBox() {
+    if (hyperbolicSelect) hyperbolicSelect.value = "manual";
+    updateGeometryGroup(true);
+  }
+
+  function buildGeometryGroup() {
+    const host = document.getElementById("expert-geometry");
+    if (!host) return null;
+    host.innerHTML = "";
+
+    const label = document.createElement("label");
+    label.className = "tb-check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.id = "hyperbolic";
+    const caption = document.createElement("span");
+    caption.textContent = "hyperbolic";
+    label.appendChild(box);
+    label.appendChild(caption);
+    host.appendChild(label);
+
+    const sel = document.createElement("select");
+    sel.className = "geom-select";
+    sel.id = "hyperbolic-config";
+    sel.hidden = true;
+    for (const opt of HYPERBOLIC_OPTIONS) {
+      const o = document.createElement("option");
+      o.value = opt;
+      o.textContent = opt;
+      sel.appendChild(o);
+    }
+    // Default to the free-length "manual" preset.
+    sel.value = "manual";
+    host.appendChild(sel);
+
+    // The visual slider: a coarse handle over the side-length range. Its
+    // thumb reflects the exact value; dragging commits a coarse value.
+    const range = document.createElement("input");
+    range.type = "range";
+    range.className = "geom-range";
+    range.id = "hyperbolic-side-slider";
+    range.min = String(HYPERBOLIC_SIDE_MIN);
+    range.max = String(HYPERBOLIC_SIDE_MAX);
+    range.step = String(HYPERBOLIC_SIDE_STEP);
+    range.value = String(sideLengthFor(sel.value));
+    range.hidden = true;
+    host.appendChild(range);
+
+    // The exact side-length box: the value the geometry consumes, at full
+    // precision. {p,q} presets land here unrounded.
+    const box2 = document.createElement("input");
+    box2.type = "text";
+    box2.className = "geom-value";
+    box2.id = "hyperbolic-side";
+    box2.value = String(sideLengthFor(sel.value));
+    box2.hidden = true;
+    box2.spellcheck = false;
+    host.appendChild(box2);
+
+    box.addEventListener("change", () => updateGeometryGroup(true));
+    sel.addEventListener("change", () => onGeometryMenu());
+    range.addEventListener("input", () => onGeometrySlider());
+    box2.addEventListener("input", () => onGeometryBox());
+
+    hyperbolicCheckbox = box;
+    hyperbolicSelect = sel;
+    hyperbolicRange = range;
+    hyperbolicBox = box2;
+    updateGeometryGroup();
+    return host;
   }
 
   let trailButton = null;
@@ -2364,6 +2638,42 @@ const pageBodyRest = `
     get pending() { return pendingBranch; },
     get error() { return model.error; },
     get scale() { return view.scale; },
+    // Hyperbolic geometry control: the checkbox state, the chosen menu
+    // value and the resulting side length (1 while Euclidean). The active
+    // geometry and the seed line's disk half-length are exposed for tests.
+    get hyperbolic() { return !!(hyperbolicCheckbox && hyperbolicCheckbox.checked); },
+    get hyperbolicConfig() { return hyperbolicSelect ? hyperbolicSelect.value : null; },
+    get sideLength() { return hyperbolicSideLength; },
+    // The slider's raw value (a string) and its range, for the DOM tests.
+    get sideSlider() { return hyperbolicRange ? hyperbolicRange.value : null; },
+    get sideSliderRange() {
+      return hyperbolicRange
+        ? { min: Number(hyperbolicRange.min), max: Number(hyperbolicRange.max), step: Number(hyperbolicRange.step) }
+        : null;
+    },
+    // The exact side-length box's raw string value (full precision).
+    get sideBox() { return hyperbolicBox ? hyperbolicBox.value : null; },
+    get geometryName() { return makeGeometry().name; },
+    get seedHalfLength() { return seedHalfLength(); },
+    setHyperbolic: (on) => { if (hyperbolicCheckbox) { hyperbolicCheckbox.checked = !!on; updateGeometryGroup(true); } },
+    setHyperbolicConfig: (v) => {
+      if (!hyperbolicSelect) return;
+      hyperbolicSelect.value = v;
+      onGeometryMenu();
+    },
+    // Drive the slider the way a drag would and pick up the new geometry.
+    setSideLength: (v) => {
+      if (!hyperbolicRange) return;
+      hyperbolicRange.value = String(v);
+      onGeometrySlider();
+    },
+    // Type into the exact side-length box the way a user would.
+    setSideBox: (v) => {
+      if (!hyperbolicBox) return;
+      hyperbolicBox.value = String(v);
+      onGeometryBox();
+    },
+    sideLengthFor: (opt) => sideLengthFor(opt),
     // The current polygon at the caret (the live one a drag colours from).
     get current() { return model && model.current ? { n: model.current.n, colour: model.current.colour } : null; },
     // Every stored tile: side count, colour and centre (world coords).
@@ -2413,6 +2723,7 @@ const pageBodyRest = `
   };
   buildToolbar();
   buildBanks();
+  buildGeometryGroup();
   refresh();
   window.addEventListener("resize", () => { renderCanvas(); syncBanks(); });
 })();`;

@@ -34,6 +34,7 @@ export const LIB_FILES = [
   "dist/src/types.js",
   "dist/src/colours.js",
   "dist/src/euclidean.js",
+  "dist/src/hyperbolic.js",
   "dist/src/polygon.js",
   "dist/src/polygonSet.js",
   "dist/src/tileDrive.js",
@@ -43,6 +44,7 @@ export const LIB_FILES = [
 export const TDAI_EXPORTS = [
   "InvalidPolygonError",
   "EuclideanGeometry",
+  "HyperbolicGeometry",
   "TD_COLOURS",
   "TD_COLOUR_COUNT",
   "COLOUR_BY_INSTRUCTION",
