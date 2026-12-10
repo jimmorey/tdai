@@ -1654,3 +1654,209 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     assert.equal(sideBox(p).value, String(expected), "the box still holds it");
   });
 });
+
+describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygon", () => {
+  // A small helper: enable hyperbolic mode, draw a tile, and put the caret
+  // where a given token created it (so the caret polygon is that tile).
+  function hyper(p: Page) {
+    const g = globalThis as any;
+    const cb = walk(p.expertGeometry).find((e) => e.id === "hyperbolic")!;
+    cb.checked = true;
+    cb.dispatchEvent({ type: "change" });
+    return g;
+  }
+  function followBox(p: Page): StubEl {
+    return walk(p.expertGeometry).find((e) => e.id === "follow-cursor")!;
+  }
+  function setFollow(p: Page, on: boolean) {
+    (globalThis as any).TilePaint.setFollowCursor(on);
+  }
+
+  it("the checkbox sits in the expert panel next to 'hyperbolic'", () => {
+    const p = mountPage();
+    const fb = followBox(p);
+    assert.ok(fb, "there is a follow-cursor checkbox");
+    assert.equal(fb.type, "checkbox");
+    // The expert panel hosts it, not the floating toolbar.
+    assert.ok(!walk(p.toolbar).some((e) => e.id === "follow-cursor"));
+    const label = walk(p.expertGeometry).find(
+      (e) => e.className.includes("tb-check") && walk(e).some((x) => x.textContent === "follow cursor"),
+    );
+    assert.ok(label, "its label reads 'follow cursor'");
+  });
+
+  it("with the default seed line it is the identity (circumcenter at the origin)", () => {
+    const p = mountPage();
+    const g = hyper(p);
+    // Default state: the current polygon is the n=2 seed line at the origin,
+    // so there is no finite circumcenter to recentre on.
+    assert.equal(g.TilePaint.caretCentre, null, "the seed line has no circumcenter");
+    setFollow(p, true);
+    const v = g.TilePaint.view;
+    // toScreen is a plain affine map (no recentre): the origin is the centre.
+    const [ox, oy] = g.TilePaint.toScreen(0, 0);
+    assert.ok(Math.abs(ox - v.ox) < 1e-9 && Math.abs(oy - v.oy) < 1e-9,
+      "the disk origin maps to the view centre with no recentre");
+  });
+
+  it("off in Euclidean mode: follow is inert", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    // Draw a tile in Euclidean mode, enable follow: nothing should move.
+    p.key("5");
+    const before = g.TilePaint.toScreen(0.2, 0.1);
+    setFollow(p, true);
+    const after = g.TilePaint.toScreen(0.2, 0.1);
+    assert.deepEqual(after, before, "follow is a no-op outside hyperbolic mode");
+  });
+
+  it("recentres the caret polygon on the disk centre (hyperbolic)", () => {
+    const p = mountPage();
+    const g = hyper(p);
+    // Side length {4,5} so a pentagon is a sensible tile.
+    g.TilePaint.setHyperbolicConfig("{4,5}");
+    p.key("5"); // grow a pentagon from the seed
+    assert.equal(p.error(), null, "the pentagon draws");
+    const centre = g.TilePaint.caretCentre;
+    assert.ok(centre, "the caret polygon has a circumcenter");
+    assert.ok(Math.hypot(centre.x, centre.y) > 1e-6, "the polygon is away from the disk centre");
+    setFollow(p, true);
+    const v = g.TilePaint.view;
+    const [sx, sy] = g.TilePaint.toScreen(centre.x, centre.y);
+    assert.ok(Math.abs(sx - v.ox) < 1e-6 && Math.abs(sy - v.oy) < 1e-6,
+      "the caret polygon's circumcenter maps to the view centre");
+  });
+
+  it("toWorld is the exact inverse of toScreen while following", () => {
+    const p = mountPage();
+    const g = hyper(p);
+    g.TilePaint.setHyperbolicConfig("{4,5}");
+    p.key("5");
+    setFollow(p, true);
+    for (const [x, y] of [[0.1, 0.0], [0.0, 0.2], [-0.3, 0.15], [0.35, -0.25]]) {
+      const [sx, sy] = g.TilePaint.toScreen(x, y);
+      const w = g.TilePaint.toWorld(sx, sy);
+      assert.ok(Math.hypot(w.x - x, w.y - y) < 1e-9,
+        `round-trip (${x},${y}) -> ${w.x},${w.y}`);
+    }
+  });
+
+  it("is an isometry: hyperbolic distance is preserved by the recentre", () => {
+    const p = mountPage();
+    const g = hyper(p);
+    g.TilePaint.setHyperbolicConfig("{4,5}");
+    p.key("5");
+    const centre = g.TilePaint.caretCentre;
+    const geom = new (globalThis as any).TDAI.HyperbolicGeometry();
+    // Two fixed disk points, mapped through the recentre map DIRECTLY (not via
+    // toScreen/toWorld, which would compose the map with its own inverse and
+    // make the assertion vacuous).
+    const a = { x: 0.1, y: 0.05 }, b = { x: -0.2, y: 0.3 };
+    const dBefore = geom.distance(a, b);
+    setFollow(p, true);
+    const a2 = g.TilePaint.followMap(a.x, a.y);
+    const b2 = g.TilePaint.followMap(b.x, b.y);
+    // The map is non-trivial here (the polygon is off-centre).
+    assert.ok(Math.hypot(a2.x - a.x, a2.y - a.y) > 1e-6, "the map moved a point");
+    const dAfter = geom.distance(a2, b2);
+    assert.ok(Math.abs(dBefore - dAfter) < 1e-9,
+      `distance preserved: ${dBefore} vs ${dAfter}`);
+    // A conformal isometry of the disk: the mapped points stay inside it.
+    assert.ok(Math.hypot(a2.x, a2.y) < 1, "the image stays inside the disk");
+    // The recentre centre itself maps to the origin.
+    const oc = g.TilePaint.followMap(centre.x, centre.y);
+    assert.ok(Math.hypot(oc.x, oc.y) < 1e-9, "phi_c(c) is the origin");
+  });
+
+  it("maps a non-isometry would fail: a plain translation is caught", () => {
+    // Guards against the previous vacuous version: mapping through the map
+    // once (not through its inverse) must reject a non-conformal z - c.
+    const geom = new (globalThis as any).TDAI.HyperbolicGeometry();
+    const a = { x: 0.1, y: 0.05 }, b = { x: -0.2, y: 0.3 };
+    const dBefore = geom.distance(a, b);
+    // A hypothetical broken "translation" recentre by the same centre.
+    const c = { x: 0.4, y: -0.2 };
+    const trans = (q: { x: number; y: number }) => ({ x: q.x - c.x, y: q.y - c.y });
+    const dTrans = geom.distance(trans(a), trans(b));
+    assert.ok(Math.abs(dBefore - dTrans) > 1e-3,
+      "a plain translation is NOT an isometry (so the invariant is non-trivial)");
+  });
+
+  it("the disk boundary stays a circle of radius view.scale about the centre", () => {
+    const p = mountPage();
+    const g = hyper(p);
+    g.TilePaint.setHyperbolicConfig("{4,5}");
+    p.key("5");
+    // The recentre is non-trivial: an off-boundary point moves under the map.
+    const offBefore = g.TilePaint.followMap(0.2, 0.1);
+    setFollow(p, true);
+    const offAfter = g.TilePaint.followMap(0.2, 0.1);
+    assert.ok(Math.hypot(offAfter.x - offBefore.x, offAfter.y - offBefore.y) > 1e-6,
+      "an interior point is moved by the recentre (non-identity)");
+    const v = g.TilePaint.view;
+    // The automorphism fixes the unit circle, so any boundary point maps to a
+    // screen point at radius view.scale from the view centre. Check both via
+    // toScreen AND that the map sends boundary points to boundary points.
+    for (const th of [0, 1, 2, 3, 4, 5]) {
+      const [sx, sy] = g.TilePaint.toScreen(Math.cos(th), Math.sin(th));
+      const r = Math.hypot(sx - v.ox, sy - v.oy);
+      assert.ok(Math.abs(r - v.scale) < 1e-6, `boundary point at angle ${th}`);
+      const m = g.TilePaint.followMap(Math.cos(th), Math.sin(th));
+      assert.ok(Math.abs(Math.hypot(m.x, m.y) - 1) < 1e-9,
+        `|phi(boundary)| = 1 at angle ${th}`);
+    }
+  });
+
+  it("the view follows the caret: a new current polygon becomes the centre", () => {
+    const p = mountPage();
+    const g = hyper(p);
+    g.TilePaint.setHyperbolicConfig("{4,5}");
+    p.key("5");
+    setFollow(p, true);
+    const v = g.TilePaint.view;
+    const c1 = g.TilePaint.caretCentre;
+    const [x1, y1] = g.TilePaint.toScreen(c1.x, c1.y);
+    assert.ok(Math.abs(x1 - v.ox) < 1e-6 && Math.abs(y1 - v.oy) < 1e-6, "first tile centred");
+    // Move the caret: with the caret at position 0 the current polygon is the
+    // seed line, so the recentre falls back to the identity.
+    p.key("Home");
+    assert.equal(g.TilePaint.caretCentre, null, "the seed line is the current polygon again");
+    const v2 = g.TilePaint.view;
+    const [ox2, oy2] = g.TilePaint.toScreen(0, 0);
+    assert.ok(Math.abs(ox2 - v2.ox) < 1e-9 && Math.abs(oy2 - v2.oy) < 1e-9,
+      "back at the seed, the origin is the centre again");
+  });
+
+  it("painting still works while following (no regression)", () => {
+    const p = mountPage();
+    const g = hyper(p);
+    g.TilePaint.setHyperbolicConfig("{4,5}");
+    p.key("5");
+    setFollow(p, true);
+    const before = p.tiles().length;
+    assert.ok(before >= 1, "there is at least one tile");
+    // Drag from the current (followed) tile outward across an edge to grow a
+    // neighbour. The pointer path is in SCREEN space; the page maps it back
+    // through toWorld (which inverts the recentre), so a drag that is
+    // geometrically outward in the disk must still paint.
+    const c = g.TilePaint.caretCentre;
+    const [sx, sy] = g.TilePaint.toScreen(c.x, c.y);
+    const tokensBefore = p.tokens().length;
+    // A disk point beyond one edge: scale the centre radially outward past
+    // the tile's circumradius. Using toScreen keeps it consistent with the
+    // recentred view.
+    const r = Math.hypot(c.x, c.y);
+    const outward = { x: c.x + (c.x / r) * 0.25, y: c.y + (c.y / r) * 0.25 };
+    const [px, py] = g.TilePaint.toScreen(outward.x, outward.y);
+    p.pointer("pointermove", sx, sy);
+    p.pointer("pointerdown", sx, sy);
+    p.pointer("pointermove", px, py);
+    p.pointer("pointerup", px, py);
+    assert.equal(p.error(), null, "no error while following");
+    // The drag committed new code (a real paint, not a no-op): the program
+    // grew and the tile set is valid.
+    assert.ok(p.tokens().length > tokensBefore,
+      "the drag appended code: " + p.tokens().join("") + " (was " + tokensBefore + ")");
+    assert.ok(p.tiles().length >= before, "the tile set is still valid");
+  });
+});

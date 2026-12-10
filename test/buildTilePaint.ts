@@ -39,7 +39,11 @@
  *    reveals a {p,q} menu, a visual side-length slider, an exact side-length
  *    box, and a cycle box; the value is the regular tiling's side length
  *    (1 while Euclidean, the closed-form {p,q} length or the solved cycle
- *    length in the hyperbolic plane).
+ *    length in the hyperbolic plane). A "follow cursor" checkbox (hyperbolic
+ *    only) recentres the disk on the caret polygon by the unit-disk
+ *    automorphism z -> (z - c)/(1 - conj(c) z), a hyperbolic isometry that
+ *    moves that polygon to the disk centre; it is the identity on the default
+ *    seed line (whose circumcenter is the origin).
  *
  * The page inlines the compiled sources (see bundle.js) so it runs
  * straight from file://.
@@ -842,6 +846,47 @@ const pageBodyRest = `
   // ---- Canvas ------------------------------------------------------
   let view = { scale: 100, ox: 0, oy: 0, w: 0, h: 0, minX: 0, maxY: 0 };
 
+  // "follow cursor": when on (hyperbolic only), the disk is recentred on the
+  // caret polygon by the unit-disk automorphism phi_c(z) = (z - c)/(1 - conj(c) z)
+  // with c the polygon's hyperbolic circumcenter. This is a hyperbolic
+  // isometry, so every tile keeps its shape and the unit circle is fixed;
+  // drawing it as a coordinate change inside toScreen/toWorld keeps picking,
+  // drags and the seed line correct (toWorld is the exact inverse). On the
+  // default current (the n=2 seed line, centred at the origin) c = 0, so the
+  // map is the identity and nothing moves.
+  let followCursor = false;
+  let followC = null; // the active centre, recomputed once per render
+
+  // Disk coordinates of the pointed polygon's circumcenter, or null when the
+  // current polygon is the seed line / absent (there is nothing to recentre on).
+  function followCentre() {
+    const st = model.tokenStates && model.tokenStates[cursor];
+    const p = st && st.poly;
+    if (!p || !p.geometry || p.n <= 2) return null;
+    const c = p.geometry.circumcenter(p.spec.a, p.spec.b, p.n);
+    if (!isFinite(c.x) || !isFinite(c.y)) return null;
+    // Treat the origin as exact identity (no 0/0 in the automorphism below).
+    if (Math.hypot(c.x, c.y) < 1e-12) return null;
+    return c;
+  }
+
+  // phi_c(z) = (z - c)/(1 - conj(c) z): sends c -> 0, the disk to itself.
+  function followApply(z, c) {
+    const nx = z.x - c.x, ny = z.y - c.y;
+    const dr = 1 - (c.x * z.x + c.y * z.y);
+    const di = -(c.x * z.y - c.y * z.x); // imag of -conj(c) z
+    const den = dr * dr + di * di;
+    return { x: (nx * dr + ny * di) / den, y: (ny * dr - nx * di) / den };
+  }
+  // Its inverse phi_c^{-1}(w) = (w + c)/(1 + conj(c) w): sends 0 -> c.
+  function followApplyInverse(w, c) {
+    const nx = w.x + c.x, ny = w.y + c.y;
+    const dr = 1 + (c.x * w.x + c.y * w.y);
+    const di = c.x * w.y - c.y * w.x; // imag of conj(c) w
+    const den = dr * dr + di * di;
+    return { x: (nx * dr + ny * di) / den, y: (ny * dr - nx * di) / den };
+  }
+
   function sizeCanvas() {
     const dpr = window.devicePixelRatio || 1;
     const w = stage.clientWidth || 300;
@@ -879,7 +924,10 @@ const pageBodyRest = `
     }
     // Minimum window centred on the origin: 10x10 world units in the
     // Euclidean plane, or the whole unit Poincare disk when hyperbolic.
+    // "follow cursor" always frames the whole disk (the disk is the viewport).
     const hyperbolic = hyperbolicCheckbox && hyperbolicCheckbox.checked;
+    const frameDisk = hyperbolic && followCursor && followC;
+    if (frameDisk) { minX = -1.05; maxX = 1.05; minY = -1.05; maxY = 1.05; }
     const minHalf = hyperbolic ? 1.05 : 5;
     const halfX = Math.max(minHalf, -minX, maxX);
     const halfY = Math.max(minHalf, -minY, maxY);
@@ -894,8 +942,24 @@ const pageBodyRest = `
     view = { scale, w, h, ox: w / 2, oy: h / 2, minX, maxY };
   }
 
-  const toScreen = (p) => [view.ox + p.x * view.scale, view.oy - p.y * view.scale];
-  const toWorld = (sx, sy) => ({ x: (sx - view.ox) / view.scale, y: (view.oy - sy) / view.scale });
+  // The disk-automorphism centre for this frame: only meaningful in
+  // hyperbolic mode with "follow cursor" on and a polygon to follow.
+  function activeFollowCentre() {
+    const hyperbolic = hyperbolicCheckbox && hyperbolicCheckbox.checked;
+    if (!hyperbolic || !followCursor) return null;
+    return followC;
+  }
+
+  const toScreen = (p) => {
+    const c = activeFollowCentre();
+    const q = c ? followApply(p, c) : p;
+    return [view.ox + q.x * view.scale, view.oy - q.y * view.scale];
+  };
+  const toWorld = (sx, sy) => {
+    const q = { x: (sx - view.ox) / view.scale, y: (view.oy - sy) / view.scale };
+    const c = activeFollowCentre();
+    return c ? followApplyInverse(q, c) : q;
+  };
 
   function cssColour(index) {
     const c = T.TD_COLOURS[((index % 10) + 10) % 10];
@@ -929,6 +993,9 @@ const pageBodyRest = `
     const dpr = window.devicePixelRatio || 1;
     sizeCanvas();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // The recenter centre is fixed for the whole frame (before computeView
+    // frames the disk and before any toScreen call).
+    followC = followCursor ? followCentre() : null;
     computeView(dpr);
 
     // Background: a whisper of honey, just enough to warm the white.
@@ -2054,6 +2121,7 @@ const pageBodyRest = `
   let hyperbolicRange = null;
   let hyperbolicBox = null;
   let hyperbolicCycle = null;
+  let followCheckbox = null;
   let hyperbolicSideLength = 1;
 
   // The side length the geometry consumes: 1 in the Euclidean case, the
@@ -2205,6 +2273,19 @@ const pageBodyRest = `
     label.appendChild(caption);
     host.appendChild(label);
 
+    // "follow cursor": recentre the disk on the caret polygon. Inert unless
+    // the hyperbolic plane is on (the recentring is a disk automorphism).
+    const followLabel = document.createElement("label");
+    followLabel.className = "tb-check";
+    const followBox = document.createElement("input");
+    followBox.type = "checkbox";
+    followBox.id = "follow-cursor";
+    const followCaption = document.createElement("span");
+    followCaption.textContent = "follow cursor";
+    followLabel.appendChild(followBox);
+    followLabel.appendChild(followCaption);
+    host.appendChild(followLabel);
+
     const sel = document.createElement("select");
     sel.className = "geom-select";
     sel.id = "hyperbolic-config";
@@ -2260,6 +2341,14 @@ const pageBodyRest = `
     sel.addEventListener("change", () => onGeometryMenu());
     range.addEventListener("input", () => onGeometrySlider());
     box2.addEventListener("input", () => onGeometryBox());
+    // "follow cursor": recentre the disk on the caret polygon and redraw.
+    followBox.addEventListener("change", () => {
+      followCursor = followBox.checked;
+      renderCanvas();
+    });
+    // The checkbox reflects the live state (it defaults off).
+    followBox.checked = followCursor;
+    followCheckbox = followBox;
     // On commit (blur / Enter), snap an invalid box (junk, 0, negative) back
     // to the effective length so the text never diverges from the parameter.
     box2.addEventListener("change", () => {
@@ -2771,6 +2860,25 @@ const pageBodyRest = `
     get sideCycleInvalid() { return !!(hyperbolicCycle && hyperbolicCycle.classList.contains("is-invalid")); },
     get geometryName() { return makeGeometry().name; },
     get seedHalfLength() { return seedHalfLength(); },
+    // "follow cursor": the checkbox state, the active recenter centre (disk
+    // coords, or null), and the affine view for the tests.
+    get followCursor() { return followCursor; },
+    get followCentre() { return followC ? { x: followC.x, y: followC.y } : null; },
+    // The raw recentre map (phi_c) applied to a disk point, independent of the
+    // affine view — so a test can map a point through it exactly once.
+    followMap: (x, y) => {
+      const c = activeFollowCentre();
+      const q = c ? followApply({ x, y }, c) : { x, y };
+      return { x: q.x, y: q.y };
+    },
+    get view() { return { scale: view.scale, ox: view.ox, oy: view.oy, w: view.w, h: view.h }; },
+    setFollowCursor: (on) => {
+      // Drive the checkbox the way a user would.
+      if (!followCheckbox) return;
+      followCheckbox.checked = !!on;
+      followCursor = !!on;
+      renderCanvas();
+    },
     setHyperbolic: (on) => { if (hyperbolicCheckbox) { hyperbolicCheckbox.checked = !!on; updateGeometryGroup(true); } },
     setHyperbolicConfig: (v) => {
       if (!hyperbolicSelect) return;
@@ -2807,6 +2915,12 @@ const pageBodyRest = `
     })) : [],
     // World -> screen pixels, as the canvas maps them.
     toScreen: (x, y) => toScreen({ x, y }),
+    // Screen pixels -> world, as the canvas maps them (the inverse of
+    // toScreen, recentring included).
+    toWorld: (sx, sy) => toWorld(sx, sy),
+    // The caret polygon's circumcenter in disk coords (the recentre target),
+    // or null for the seed line / no polygon.
+    get caretCentre() { const c = followCentre(); return c ? { x: c.x, y: c.y } : null; },
     // The colour the live code has reached at the caret (before the next
     // token executes), replayed from the start.
     liveColour: () => liveColourAt(cursor),
