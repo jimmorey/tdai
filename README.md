@@ -169,7 +169,59 @@ zero overlapping pairs — `set.allOverlappingPairs()` returns `[]`.
    (regular polygons are convex, so SAT is necessary and sufficient).
    Projection overlap must exceed `eps` (default `1e-9`) on every axis, so
    touching polygons — sharing an edge or a vertex — are correctly reported
-   as **not** overlapping.
+   as **not** overlapping (see
+   [Known open issue: exact-fit hyperbolic tilings](#known-open-issue-exact-fit-hyperbolic-tilings-unresolved)
+   for where that judgement gets delicate).
+
+### Known open issue: exact-fit hyperbolic tilings (unresolved)
+
+A side length taken from `hyperbolicCycleSideLength` makes the polygons around a vertex
+sum to exactly `2π`, so the contacts the resulting tiling makes are *tangencies* — clearance
+exactly 0 — and "touching" versus "overlapping" becomes a floating-point judgement. Census of
+`sA[?4[4][4']?5[5.][,,t5.t]]5+3[+uA]` at the `(4,4,5,6)` length (90 `?4` + 90 `?5` probes; 162
+tiles stored = 90 squares + 72 pentagons; 91 pentagons grown, 19 of them as trail-off hops; no
+`?4` collision reported). For each `?4` probe, consider its best signed SAT overlap against the tiles
+it shares no edge with — the quantity that gets compared to `eps`:
+
+- **no probe comes near `eps`**: over all 90 probes the largest reading is 7.1e-11 — **1/14 of
+  `eps` (`1e-9`)** — while most probes read `0` or a bare 1e-16, and none shows a real gap;
+- the *number* of exact zeros is definition-dependent (treating vertices as shared when they are
+  bit-identical → 74; within 1e-12 → 86; within `eps` → 88), so counts are not quoted. What survives
+  every rule is the bound: the closest non-adjacent contact never exceeds 1/14 of `eps`.
+
+There is effectively no margin anywhere in the run. Two numerical facts say why:
+
+- the walk climbs out to `|z| = 0.99796`. There a tile edge has `|b − a| = 1.8e-3` against
+  `|1 − conj(a)b| = 4.5e-3` in `d(a,b) = 2·atanh(|b − a| / |1 − conj(a)b|)` — both terms are small
+  differences of numbers near 1, and the construction is correspondingly ill-conditioned: edge
+  lengths *inside a single stored polygon* deviate from the nominal side length by 3e-12 (up to
+  7e-12 across the sweep below) — roughly 10⁴ times one coordinate rounding — so the tiles the probes
+  are measured against are only that geometrically faithful;
+- `sat` compares the axis overlap with an **absolute** `eps` in Poincaré-disk coordinates, while a
+  tile shrinks 180× (measured) from its first position to that radius, so one absolute `eps` is not
+  the same physical tolerance anywhere — and it is the same value used in the Euclidean plane.
+
+So the verdict follows the last bits of the input. Over `side = solved + du·2⁻⁵³` for du from -600
+to +600, the reported `?4` collisions wander **non-monotonically** — clean at du = -600, -180, -60,
+-24, -3, 0, +8, +24, +600; one at du = -12, +3, +60, +180; two at du = +4, +12 — and each such
+collision is 1.16e-9 … 2.95e-9 deep, a mere 1–3 × `eps`, always one of the last probes of the run
+landing on an early tile: #13 (a square) or #14 (a pentagon). The collisions this script actually
+*intends* (the 19 `?5` hops over the empty hexagons) are 7.8e-2 … 5.5e-1 deep, seven to nine orders
+larger. The solver's final double is itself engine-dependent: V8 here yields `0.8722684129508649`,
+while the run that printed the marker had `0.8722684129508644` — 4 ulp apart, the same scale as the
+flip window, which is why the same script and the same cycle read differently on two machines.
+
+What is **not** settled: whether at the exact root the flagged site is a true tangency or a real
+overlap of a few parts in 10⁹. That needs the recorded walk replayed in ~60-digit arithmetic with
+identical inputs; not done, so the question stays open (all measurements above are doubles only,
+taken from the built library under Node v26/V8 by driving `execute()` with `findOverlapping` wrapped
+to log each probe's signed SAT margin — not committed as tests).
+
+Left unfixed deliberately for now: scaling `eps` by the local conformal factor, or requiring the
+penetration to exceed a fraction of the polygon's own size, would silence this false marker at the cost
+of ignoring microscopic real overlaps — exactly what a `?N` probe is for — and nothing recovers accuracy
+at a configuration that is degenerate by construction. Until then, read an isolated `?N` hit at the end
+of a long cycle-solved walk as a boundary case, not as a layout error.
 
 ## The tileDrive text language
 
@@ -202,7 +254,10 @@ them exactly (ids, directions and colours included).
 | `?TEST B1 B2` | conditional: evaluate `TEST` against the current state, then splice in bank `B1` (true) or `B2` (false); each bank is a letter `A-Z` or a `[block]`. `TEST` is a digit (not `2`) → true when that many-gon grown on the active edge would **not** collide with the set; `t` → true when the current polygon is leaving a trail; a colour → true when some **other** polygon of that colour overlaps the current polygon (the empty polygon is never true). The test runs nothing. E.g. `?3[3p][y<3r]` |
 
 Whitespace between instructions is ignored; unmatched braces throw
-`TileDriveError` before anything is mutated.
+`TileDriveError` before anything is mutated. On the hyperbolic plane, a digit test at a
+cycle-solved side length probes a contact whose exact clearance is 0 — see
+[Known open issue: exact-fit hyperbolic tilings](#known-open-issue-exact-fit-hyperbolic-tilings-unresolved)
+for why such a hit can be a rounding boundary rather than a blocked tile.
 
 ### The bank
 
@@ -345,7 +400,7 @@ This project lives on `/storage` (shared Android storage), which is mounted
 ```sh
 npm install --no-bin-links
 npm run typecheck   # tsc --noEmit
-npm test            # build + node:test (128 tests)
+npm test            # build + node:test (308 tests)
 npm run build       # emit dist/
 npm run simple      # regenerate SimpleTests.html (20 scripted scenes)
 npm run tester      # regenerate TDTest.html (interactive language tester)
@@ -369,6 +424,8 @@ regenerated from the built library with `npm run tester`.
 - [ ] Quotient geometries: torus, Mobius strip (wrap-aware index + tile lifting)
 - [x] `PolygonSet` serialization: `toRecords()` / `loadRecords()`
 - [ ] R-tree bulk packing on load (currently sequential inserts)
+- [ ] Scale-aware overlap tolerance on the hyperbolic plane (open issue — see
+      [Known open issue: exact-fit hyperbolic tilings](#known-open-issue-exact-fit-hyperbolic-tilings-unresolved))
 
 ## License
 
