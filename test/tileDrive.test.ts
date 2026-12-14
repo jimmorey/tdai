@@ -11,6 +11,7 @@ import {
   bank,
   resetBank,
   splitChunks,
+  mixChunkList,
   mixChunks,
   formatChunks,
   mirrorText,
@@ -484,13 +485,31 @@ describe("bank: v and x instructions", () => {
     assert.equal(bank[0], "33");
   });
 
-  it("v/x must be followed by A-Z", () => {
+  it("v/x must be followed by a bank operand", () => {
     resetBank();
     const set = new PolygonSet(G);
     assert.throws(() => execute(defaultCurrent(G), "v", set), TileDriveError);
     assert.throws(() => execute(defaultCurrent(G), "x", set), TileDriveError);
-    assert.throws(() => execute(defaultCurrent(G), "v1", set), TileDriveError);
-    assert.throws(() => execute(defaultCurrent(G), "xa", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "v!", set), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "x!", set), TileDriveError);
+  });
+
+  it("bank operands are one character: a letter in either case or a digit", () => {
+    resetBank();
+    bank[0] = "3";
+    bank[1] = "4o";
+    bank[10] = "5p";
+    // With no trail, history tracks the run, so these read directly.
+    execute(defaultCurrent(G), "vt", new PolygonSet(G));
+    assert.equal(execute(defaultCurrent(G), "vA", new PolygonSet(G)).history, "3");
+    assert.equal(execute(defaultCurrent(G), "va", new PolygonSet(G)).history, "3");
+    assert.equal(execute(defaultCurrent(G), "v1", new PolygonSet(G)).history, "4o");
+    // bank 0 is "3", bank 1 is "4o": one 3 paired with one 4o chunk.
+    assert.equal(execute(defaultCurrent(G), "m01", new PolygonSet(G)).history, "34o");
+    assert.equal(execute(defaultCurrent(G), "f01", new PolygonSet(G)).history, "3");
+    // A repeated digit-named bank: "+40" is bank 0 four times.
+    assert.equal(execute(defaultCurrent(G), "+40", new PolygonSet(G)).history, "3333");
+    resetBank();
   });
 
   it("history resets after x, so later x captures only new instructions", () => {
@@ -631,6 +650,24 @@ describe("chunk glue: the : instruction", () => {
   it("splitChunks merges chunks joined by a colon", () => {
     assert.deepEqual(splitChunks("5>r:5p5i<:5r"), ["5>r:5p", "5i<:5r"]);
     assert.deepEqual(splitChunks("4o<:5<<i:4r"), ["4o<:5<<i:4r"]);
+  });
+
+  it("mixChunkList glues polygons joined by a colon", () => {
+    // Plain polygons are one chunk each.
+    assert.deepEqual(mixChunkList("5p5p5p"), ["5p", "5p", "5p"]);
+    // A ":" makes the polygon after it part of the chunk before it.
+    assert.deepEqual(mixChunkList("3:3"), ["3:3"]);
+    assert.deepEqual(mixChunkList("3:3:3"), ["3:3:3"]);
+    assert.deepEqual(mixChunkList("4r:6{4o5b:3:3}"), ["4r:6{", "4o", "5b:3:3}"]);
+    assert.deepEqual(mixChunkList("5p<5p>"), ["5p<", "5p>"]);
+    // A leading ":" has no polygon before it to join: unlike splitChunks it
+    // rides with the polygon after it as one chunk.
+    assert.deepEqual(mixChunkList(":4"), [":4"]);
+    assert.deepEqual(splitChunks("4:"), ["4:"]);
+    assert.deepEqual(mixChunkList("4o:4"), ["4o:4"]);
+    // A symbolic ^ (the "'" key) starts no polygon, so it does not
+    // interrupt a colon-joined run: this whole program is one chunk.
+    assert.deepEqual(mixChunkList("4':4{<:4:4:6}:3:3"), ["4':4{<:4:4:6}:3:3"]);
   });
 
   it("mix honours the glue to alter the interleave", () => {
@@ -897,7 +934,8 @@ describe("mirror: the | instruction", () => {
   it("malformed | throws", () => {
     resetBank();
     assert.throws(() => execute(defaultCurrent(G), "|", new PolygonSet(G)), TileDriveError);
-    assert.throws(() => execute(defaultCurrent(G), "|1", new PolygonSet(G)), TileDriveError);
+    // "1" is a bank operand now (bank 1); anything else is malformed.
+    assert.throws(() => execute(defaultCurrent(G), "|!", new PolygonSet(G)), TileDriveError);
   });
 });
 
@@ -934,6 +972,260 @@ describe("backup: the / instruction", () => {
   it("malformed / throws", () => {
     resetBank();
     assert.throws(() => execute(defaultCurrent(G), "/", new PolygonSet(G)), TileDriveError);
-    assert.throws(() => execute(defaultCurrent(G), "/1", new PolygonSet(G)), TileDriveError);
+    // "1" is a bank operand now (bank 1); anything else is malformed.
+    assert.throws(() => execute(defaultCurrent(G), "/!", new PolygonSet(G)), TileDriveError);
+  });
+});
+
+describe("expandForAnimation", () => {
+  /**
+   * The script the Drive page shows when each expansion has shown
+   * `frames[k]` of its steps. Splices run right to left through the
+   * original script (so earlier ones do not shift later ones). Character
+   * arrays are used throughout and reduced once at the end.
+   */
+  function frameProgram(
+    anims: NonNullable<ReturnType<typeof execute>["animations"]>,
+    frames: number[],
+  ): string {
+    const chars = Array.from(anims[0].program);
+    for (let k = anims.length - 1; k >= 0; k--) {
+      const a = anims[k];
+      const take = frames[k] ?? 0;
+      const charsShown = a.steps
+        .slice(0, take)
+        .reduce((all, s) => all.concat(Array.from(s.text)), [] as string[]);
+      chars.splice(a.at, a.width, ...charsShown);
+    }
+    return chars.reduce((all, c) => all.concat(c), "");
+  }
+
+  /** Total number of characters across a step list's texts. */
+  function charLength(steps: { text: string }[]): number {
+    let n = 0;
+    for (const s of steps) n = n + s.text.length;
+    return n;
+  }
+
+  function setBanks(banks: Record<number, string>): void {
+    resetBank();
+    for (const [k, v] of Object.entries(banks)) bank[Number(k)] = v;
+  }
+
+  it("reports no animations unless requested", () => {
+    setBanks({ 0: "4" });
+    const r = execute(defaultCurrent(G), "+4A", new PolygonSet(G));
+    assert.equal(r.animations, undefined);
+  });
+
+  it("+4A with A='4' shows one A per step", () => {
+    setBanks({ 0: "4" });
+    const { animations } = execute(defaultCurrent(G), "+4A", new PolygonSet(G), {
+      animate: true,
+    });
+    assert.equal(animations?.length, 1);
+    assert.ok(animations);
+    const a = animations[0];
+    assert.equal(a.at, 0);
+    assert.equal(a.width, 3);
+    assert.equal(a.text, "4444");
+    assert.deepEqual(a.steps.map((s) => s.text), ["4", "4", "4", "4"]);
+    assert.deepEqual(a.steps.map((s) => s.from), ["A", "A", "A", "A"]);
+  });
+
+  it("+5A with multi-polygon A adds the whole of A per step (not per chunk)", () => {
+    // Repetition is not chunked: each step is one copy of the bank.
+    // Bank A as "+a[4o5b] > xA" would store it: the ten copies, inline.
+    setBanks({ 0: "4o5b".repeat(10) });
+    const { animations } = execute(defaultCurrent(G), "+5A", new PolygonSet(G), {
+      animate: true,
+    });
+    assert.ok(animations);
+    const a = animations[0];
+    assert.equal(a.steps.length, 5, "five copies, five steps");
+    const ten = "4o5b".repeat(10);
+    assert.deepEqual(a.steps.map((s) => s.text), [ten, ten, ten, ten, ten]);
+    assert.equal(a.text, ten.repeat(5));
+  });
+
+  it("+3A with A='{4o5b}' adds the group once per step", () => {
+    setBanks({ 0: "{4o5b}" });
+    const { animations } = execute(defaultCurrent(G), "+3A", new PolygonSet(G), {
+      animate: true,
+    });
+    assert.ok(animations);
+    const a = animations[0];
+    assert.equal(a.text, "{4o5b}{4o5b}{4o5b}");
+    assert.deepEqual(a.steps.map((s) => s.text), ["{4o5b}", "{4o5b}", "{4o5b}"]);
+  });
+
+  it("+2[4o5b] splices two copies and adds one per step", () => {
+    setBanks({ 0: "4o5b" });
+    const { animations } = execute(defaultCurrent(G), "+2[4o5b]", new PolygonSet(G), {
+      animate: true,
+    });
+    assert.ok(animations);
+    assert.deepEqual(animations[0].steps.map((s) => s.text), ["4o5b", "4o5b"]);
+  });
+
+  it("mAB alternates chunks from A and B until the mix is finished", () => {
+    setBanks({ 0: "5p5p5p5p", 1: "4o" });
+    const { animations } = execute(defaultCurrent(G), "mAB", new PolygonSet(G), {
+      animate: true,
+    });
+    assert.ok(animations);
+    const a = animations[0];
+    assert.equal(a.text, "5p4o5p4o5p4o5p4o");
+    assert.deepEqual(
+      a.steps.map((s) => [s.text, s.from]),
+      [
+        ["5p", "A"], ["4o", "B"],
+        ["5p", "A"], ["4o", "B"],
+        ["5p", "A"], ["4o", "B"],
+        ["5p", "A"], ["4o", "B"],
+      ],
+    );
+  });
+
+  it("mDC with a one-chunk C is 20 steps", () => {
+    // C := 4':4{,:4:4:6}:3:3 (stored with sC). It is a single colon-joined
+    // run — polygons, braces, turns and ":" only — so it is one chunk. D :=
+    // +a[5] is ten squares, ten chunks. A 10-pair mix is therefore 20 steps.
+    const cText = "4':4{,:4:4:6}:3:3";
+    const cStored = execute(defaultCurrent(G), "sC[" + cText + "]", new PolygonSet(G));
+    assert.equal(cStored.history, "");
+    // Stored text has "," normalised to "<" (both are a left turn).
+    assert.equal(bank[2], "4':4{<:4:4:6}:3:3");
+    assert.deepEqual(mixChunkList(bank[2]), ["4':4{<:4:4:6}:3:3"], "C is one chunk");
+    const cNorm = cText.replace(/,/g, "<").replace(/\./g, ">");
+    assert.equal(mixChunkList(cNorm).length, 1, "C is one chunk");
+    // Built the way the installed build does it: run it, its history is C.
+    const builtC = execute(defaultCurrent(G), cText, new PolygonSet(G));
+    assert.equal(mixChunkList(builtC.history).length, 1, "C history is one chunk");
+    // Note: in this build "," arrives un-normalised in the history, so
+    // re-running that history as a bank throws; the mix reads C's stored
+    // text, which is checked above.
+
+    const built = execute(defaultCurrent(G), "+a[5]", new PolygonSet(G));
+    const dText = built.history;
+    assert.equal(dText, "5".repeat(10), "D is one square ten times");
+    assert.equal(mixChunkList(dText).length, 10, "D is ten chunks");
+
+    setBanks({ 2: cNorm, 3: dText });
+    const { animations } = execute(defaultCurrent(G), "mDC", new PolygonSet(G), {
+      animate: true,
+    });
+    assert.ok(animations);
+    const a = animations[0];
+    // Hand-computed: each pair is one square of D then all of C.
+    assert.equal(a.text, ("5" + "4':4{<:4:4:6}:3:3").repeat(10));
+    assert.equal(a.steps.length, 20, "ten D chunks, ten C chunks");
+    // Hand-listed: D, C, D, C, ... for ten pairs, with the actual texts.
+    const expected: [string, string][] = [];
+    for (let k = 0; k < 10; k++) {
+      expected.push(["5", "D"]);
+      expected.push(["4':4{<:4:4:6}:3:3", "C"]);
+    }
+    assert.deepEqual(a.steps.map((st) => [st.text, st.from]), expected);
+  });
+
+  it("the steps cover exactly the program the instruction splices in", () => {
+    const cases: [Record<number, string>, string][] = [
+      [{ 0: "4" }, "+4A"],
+      [{ 0: "4o5b" }, "+3A"],
+      [{ 0: "4", 1: "3" }, "fAB +2B"],
+      [{ 0: "5p5p5p5p", 1: "4o" }, "mAB"],
+      [{ 0: "4:4" }, "+2A"],
+      [{ 0: ":4" }, "+3A"],
+      [{ 0: "4" }, "44+4A2"],
+      [{ 0: "" }, "+4A"],
+      [{ 0: "4", 1: "5p5p" }, "mAB"],
+      [{ 0: "4" }, "+3[4o5b]"],
+      [{ 0: "4" }, "+1A"],
+      [{ 0: "4", 1: "5p" }, "mAB+2B"],
+      [{ 0: "{4o5b}" }, "+2A"],
+      [{ 0: "5p{4o5b}6b" }, "+2A"],
+      [{ 0: "5p{4o5b}", 1: "{3r}6b" }, "mAB"],
+      [{ 0: "4o5b" }, "+4A"],
+    ];
+    for (const [banks, script] of cases) {
+      setBanks(banks);
+      const plainSet = new PolygonSet(G);
+      const plain = execute(defaultCurrent(G), script, plainSet);
+
+      setBanks(banks);
+      const res = execute(defaultCurrent(G), script, new PolygonSet(G), {
+        animate: true,
+      });
+      const anims = res.animations!;
+
+      for (const a of anims) {
+        // The steps add up, character for character, to the spliced text
+        // (a "+" step is one whole copy; an "m" step is one chunk).
+        assert.ok(a.steps.length > 0, "every expansion has at least one step");
+        assert.equal(charLength(a.steps), a.text.length, script);
+        assert.equal(a.steps.map((s) => s.text).join(""), a.text, script);
+        if (script.startsWith("+")) {
+          assert.equal(a.steps.length, Number(script[1]), "one step per copy");
+        }
+        // `program` holds the instruction as written, at `at`/`width`, even
+        // when another splice ran before it (the case with a trailing "+").
+        assert.equal(
+          a.program.slice(a.at, a.at + a.width),
+          script.slice(a.at, a.at + a.width),
+        );
+        assert.match(a.program.slice(a.at, a.at + a.width), /^[+m]/, script);
+      }
+
+      // The finished animation is a valid script with the same effect. The
+      // UI splices the same steps, so the steps must reassemble the very
+      // text the instruction splices in.
+      const rebuilt = frameProgram(anims, anims.map((a) => a.steps.length));
+      setBanks(banks);
+      const rebuiltSet = new PolygonSet(G);
+      const rebuiltRes = execute(defaultCurrent(G), rebuilt, rebuiltSet);
+      assert.deepEqual(rebuiltRes.history, plain.history, `history for ${script}`);
+      assert.equal(rebuiltSet.size, plainSet.size, `set size for ${script}`);
+      assert.equal(rebuiltRes.updates.length, plain.updates.length, `updates for ${script}`);
+    }
+  });
+
+  it("every partial frame runs and grows the history towards the end", () => {
+    setBanks({ 0: "5p5p5p", 1: "4o" });
+    const { animations } = execute(defaultCurrent(G), "3mAB+3A", new PolygonSet(G), {
+      animate: true,
+    });
+    assert.ok(animations);
+    assert.equal(animations.length, 2);
+    // First expansion ("mAB") animated to the end, second ("+3A") not yet.
+    setBanks({ 0: "5p5p5p", 1: "4o" });
+    const mixOnly = execute(defaultCurrent(G), "3mAB", new PolygonSet(G));
+    let prev = 0;
+    for (let k = 1; k <= animations[0].steps.length; k++) {
+      const partial = frameProgram(animations, [k, 0]);
+      setBanks({ 0: "5p5p5p", 1: "4o" });
+      const r = execute(defaultCurrent(G), partial, new PolygonSet(G));
+      assert.ok(
+        mixOnly.history.slice(0, r.history.length) === r.history,
+        `frame "${partial}" history "${r.history}" should extend "${mixOnly.history}"`,
+      );
+      assert.ok(r.history.length > prev, "history grows each frame");
+      prev = r.history.length;
+    }
+    // The second expansion shown one step at a time after the first is done.
+    setBanks({ 0: "5p5p5p", 1: "4o" });
+    const all = execute(defaultCurrent(G), "3mAB+3A", new PolygonSet(G));
+    prev = 0;
+    for (let k = 1; k <= animations[1].steps.length; k++) {
+      const partial = frameProgram(animations, [animations[0].steps.length, k]);
+      setBanks({ 0: "5p5p5p", 1: "4o" });
+      const r = execute(defaultCurrent(G), partial, new PolygonSet(G));
+      assert.ok(
+        all.history.slice(0, r.history.length) === r.history,
+        `frame "${partial}" should extend "${all.history}"`,
+      );
+      assert.ok(r.history.length > prev, "history grows each frame");
+      prev = r.history.length;
+    }
   });
 });

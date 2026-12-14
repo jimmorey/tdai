@@ -65,6 +65,9 @@ export const TDAI_EXPORTS = [
   "toSVG",
   "TileDriveError",
   "SIDES_BY_INSTRUCTION",
+  "splitChunks",
+  "mixChunkList",
+  "expandForAnimation",
   "bank",
   "resetBank",
 ];

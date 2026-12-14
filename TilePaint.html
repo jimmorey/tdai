@@ -206,6 +206,7 @@
   .tk-col { color: #2563eb; font-weight: 700; }
   .tk-trn { color: #7c3aed; font-weight: 700; }
   .tk-brace { color: #059669; font-weight: 700; }
+  .tk-glue { color: #b45309; font-weight: 700; }
   .tk-other { color: #374151; }
   /* Clicking a token jumps the caret there; the faint box hints it is a target. */
   .tok.clickable { cursor: pointer; border-radius: 2px; }
@@ -218,6 +219,22 @@
 
   #bigbar { padding: 6px 14px; border-top: 1px solid #e5e7eb; font-size: 12px; color: var(--muted); }
   #readout { font-family: ui-monospace, monospace; }
+  /* Animation speed: a slider pinned to the bottom of the code panel. It
+     sets how long each animated chunk of a "+" / "m" command takes. */
+  #animbar {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 6px 14px; border-top: 1px solid #e5e7eb; background: #fff;
+    font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); user-select: none;
+  }
+  #animbar label { white-space: nowrap; }
+  #anim-speed { flex: 1; min-width: 60px; accent-color: var(--accent); cursor: pointer; }
+  #anim-val {
+    font-family: ui-monospace, monospace; letter-spacing: 0; text-transform: none;
+    color: #374151; min-width: 64px; text-align: right;
+  }
+  /* The chunk just added by an animation step, flashing in the code. */
+  .tok.anim-fresh { background: #fde68a; border-radius: 3px; }
   /* Expert panel: the bottom third of the right side. Hidden until the
      expert button is toggled on. Its own textarea takes the full tileDrive
      language; Run replaces the executed instructions with the run's
@@ -268,6 +285,11 @@
     <button id="expert-toggle" type="button" title="show the expert input">expert</button>
   </div>
   <div id="codewrap"><div id="code"></div></div>
+  <div id="animbar">
+    <label for="anim-speed">anim speed</label>
+    <input id="anim-speed" type="range" min="0" max="100" value="40" aria-label="Animation speed">
+    <span id="anim-val">96 ms</span>
+  </div>
   <div id="bigbar">
     <span id="readout"></span>
   </div>
@@ -2084,10 +2106,11 @@ function persist(poly, set, updates) {
  *    chunks of bank S (secondary), splicing the result in at the current
  *    position. A chunk is one polygon instruction together with the
  *    colour/turn/trail/brace instructions that follow it up to the next
- *    polygon; a new chunk begins whenever a new polygon is introduced.
- *    The secondary bank is cyclically replenished from its original
- *    contents whenever it runs out; when the primary bank runs out,
- *    exactly one more secondary chunk is appended and the mix ends.
+ *    polygon; a new chunk begins whenever a new polygon is introduced,
+ *    and a ":" joins the polygons on either side into one composite
+ *    chunk. The secondary bank is cyclically replenished from its
+ *    original contents whenever it runs out; when the primary bank runs
+ *    out, exactly one more secondary chunk is appended and the mix ends.
  *    Either operand may instead be an anonymous block: "m[...][...]".
  *    E.g. bank A="5p5p5p5p", bank B="4o", "mAB" -> "5p4o5p4o5p4o5p4o".
  *  - "fRS": format — re-chunk bank R (primary) using the colon pattern of
@@ -2134,6 +2157,13 @@ function persist(poly, set, updates) {
  * Every performed effect is recorded as a reversible Update and also
  * returned. Rotations of unattached polygons (e.g. the default current
  * before any digit) are not recorded: they have no effect on the set.
+ *
+ * Pass `{ animate: true }` to also collect an AnimExpansion for every
+ * "+N" and "m" instruction (see expandForAnimation): each splits the
+ * program it contributes into animation steps — "+5A" adds the whole of
+ * A five times (one step per copy), and "mAB" one chunk of A then one of
+ * B alternately — so a UI can reveal them one step at a time. It costs a
+ * little extra work and changes nothing else.
  */
 /** Upper bound on total spliced instructions, guarding runaway recursion. */
 const MAX_EXPANSION = 1_000_000;
@@ -2172,6 +2202,47 @@ function splitChunks(s) {
                 cur = "";
             cur += ch;
         }
+    }
+    if (cur !== null)
+        out.push(cur);
+    return out;
+}
+/**
+ * Split a program into the chunks a "m" mix counts. This is splitChunks,
+ * except that a ":" glues the polygon before it to the polygon after it
+ * into one composite chunk. Every ":" the language leaves in a program is
+ * a glue the user asked for, so for mixing a ":" always joins its two
+ * neighbours (splitChunks' own deferred-":" bookkeeping only matters when
+ * a program starts with a ":"). For example "4r:6{4o5b}" yields "4r:6{"
+ * and "4o" and "5b:3:3}" — each a chunk a 2x2 mix can take. A single
+ * program that is one colon-joined run — polygons, braces and ":"
+ * only, with no free-standing colour/turn/trail instruction — has no
+ * unglued boundary at all, so it is one chunk: "4':4{<:4:4:6}:3:3".
+ */
+function mixChunkList(s) {
+    const out = [];
+    let cur = null;
+    let glue = false;
+    for (const ch of s) {
+        if (ch === ":") {
+            // A ":" joins the polygon before it to the one after: keep it in the
+            // current chunk and make the next polygon fall into the same chunk.
+            if (cur === null)
+                cur = "";
+            cur += ch;
+            glue = true;
+            continue;
+        }
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined && !glue) {
+            if (cur !== null)
+                out.push(cur);
+            cur = null;
+        }
+        if (cur === null)
+            cur = "";
+        cur += ch;
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined)
+            glue = false;
     }
     if (cur !== null)
         out.push(cur);
@@ -2307,10 +2378,79 @@ function backupText(s) {
     return flipped.reverse().join("");
 }
 /**
- * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank letter A-Z, or an
- * anonymous [block] which is expanded to its instruction history on a
- * throwaway set (resolving nested +, v, m, f and <> cancellations).
- * Returns the operand text and the index of its final token.
+ * Expand a "+N" or "m" instruction into the sequence of programs that it
+ * contributes, one step per animation frame. Nothing is executed and the
+ * banks are only read; concatenating the steps' text yields exactly the
+ * program that the instruction would splice in.
+ *
+ *  - "+N<W>": one step per copy — W's whole program, N times. Repetition
+ *    is deliberately NOT chunked: "+5A" with A="4o5b" is five steps of
+ *    "4o5b", and "+4A" with A="4" is four steps of "4". A count of 0 (or
+ *    an unreadable one) yields one empty step.
+ *  - "m<W1><W2>": one step per chunk of the interleaved output, starting
+ *    with a chunk of W1, then one of W2, and so on (as mixChunks does).
+ *    Chunks are grouped by colons (see mixChunkList), so a two-chunk
+ *    source is never split finer than its colons allow.
+ *
+ * `start` is the "+" count's base-36 value (ignored for "m"); `end` is the
+ * index of the first operand and `readOperand(j)` returns the operand at j
+ * (its text, its final token index, and its bank letter if it names one).
+ */
+function expandForAnimation(cmd, start, end, readOperand) {
+    const op1 = readOperand(end);
+    if (cmd === "+") {
+        // Repetition is not chunked: each step is one whole copy of the
+        // operand's program, so "+5A" is five steps however many polygons A
+        // holds.
+        const from = op1.letter;
+        if (Number.isNaN(start) || start <= 0)
+            return [{ text: "", from: "" }];
+        const out = [];
+        for (let n = 0; n < start; n++)
+            out.push({ text: op1.text, from });
+        return out;
+    }
+    // "m": one step per mixed chunk, starting with a chunk of W1, then one
+    // of W2, and so on (as mixChunks does). Colons group a program's
+    // polygons together for the mix (see mixChunkList).
+    const op2 = readOperand(op1.end + 1);
+    const prim = mixChunkList(op1.text);
+    const sec = mixChunkList(op2.text);
+    if (prim.length === 0)
+        return [{ text: "", from: "" }];
+    const out = [];
+    for (let ia = 0; ia < prim.length; ia++) {
+        out.push({ text: prim[ia], from: op1.letter });
+        if (sec.length > 0) {
+            out.push({ text: sec[ia % sec.length], from: op2.letter });
+        }
+    }
+    return out;
+}
+/**
+ * The bank slot a bank operand names, or -1 if `tok` is not an operand. A
+ * slot is one character: a letter, read case-insensitively (a lower-case "a"
+ * names bank 10, A — the letter-number rule the base-36 "+" count uses), or a
+ * digit naming a bank by its number in an operand slot, where a digit can
+ * only be a bank number ("m45" mixes banks 4 and 5, "+40" repeats bank 0).
+ */
+function bankSlot(tok) {
+    if (tok === undefined || tok.length !== 1)
+        return -1;
+    if (tok >= "A" && tok <= "Z")
+        return tok.charCodeAt(0) - 65;
+    if (tok >= "a" && tok <= "z")
+        return tok.toUpperCase().charCodeAt(0) - 65;
+    if (tok >= "0" && tok <= "9")
+        return tok.charCodeAt(0) - 48;
+    return -1;
+}
+/**
+ * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank operand (one
+ * character — see bankSlot), or an anonymous [block] which is expanded to its
+ * instruction history on a throwaway set (resolving nested +, v, m, f and
+ * <> cancellations). Returns the operand text, the index of its final
+ * token, and the bank letter it names ("" for a [block]).
  */
 function readOperand(prog, j, seed, cmd) {
     const t = prog[j];
@@ -2318,12 +2458,13 @@ function readOperand(prog, j, seed, cmd) {
         const end = findBlockEnd(prog, j);
         const inner = prog.slice(j + 1, end).join("");
         const expanded = execute(seed, inner, new PolygonSet(seed.geometry));
-        return { text: expanded.history, end };
+        return { text: expanded.history, end, letter: "" };
     }
-    if (t !== undefined && t >= "A" && t <= "Z") {
-        return { text: bank[t.charCodeAt(0) - 65], end: j };
+    const slot = bankSlot(t);
+    if (slot >= 0) {
+        return { text: bank[slot], end: j, letter: String.fromCharCode(65 + slot) };
     }
-    throw new TileDriveError(`'${cmd}' operands must be bank letters A-Z or [blocks]`);
+    throw new TileDriveError(`'${cmd}' operands must be a bank (a letter or a digit) or a [block]`);
 }
 /** Index of the ']' matching the '[' at `start` (depth-aware). */
 function findBlockEnd(prog, start) {
@@ -2339,7 +2480,8 @@ function findBlockEnd(prog, start) {
     }
     throw new TileDriveError("unmatched '['");
 }
-function execute(current, script, set) {
+function execute(current, script, set, opts = {}) {
+    const anim = opts.animate ? [] : null;
     // ',' and '.' are the unshifted forms of '<' and '>': accept them as
     // left/right rotation instructions.
     script = script.replace(/,/g, "<").replace(/\./g, ">");
@@ -2361,6 +2503,34 @@ function execute(current, script, set) {
     let cur = current;
     let history = "";
     let spliced = 0;
+    // Animation descriptors report the "+N" / "m" expansion in ORIGINAL-script
+    // coordinates, so the loop index is mapped back through `offset`: the net
+    // growth of every splice so far. Every splicing instruction ([ ], v, +, m,
+    // f, |, /, ?) adds its delta here, not only the two that are animated.
+    let offset = 0;
+    function originalIndex(liveIndex) {
+        return liveIndex - offset;
+    }
+    function captureAnim(at, width, content, steps) {
+        if (!anim)
+            return;
+        anim.push({
+            at: originalIndex(at),
+            width,
+            text: content.join(""),
+            steps,
+            program: "", // the caller fills in the original script
+        });
+    }
+    // Same shape as the "m" seed below: a copy of the initial current
+    // polygon for expanding [block] operands on a throwaway set.
+    function animSeed() {
+        return new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+            direction: initial.direction,
+            colour: initial.colour,
+            leaveTrail: initial.leaveTrail,
+        });
+    }
     // A rotation's update is held pending until we know the next
     // instruction does not cancel it ("<>" / "><" are net-zero pairs).
     let pendingRotate = null;
@@ -2423,23 +2593,27 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i, end - i + 1, ...content);
+            offset += content.length - (end - i + 1);
             i--; // reprocess this position, now holding the contents
             continue;
         }
         if (ch === "v") {
-            const letter = prog[++i];
-            if (letter === undefined || letter < "A" || letter > "Z") {
-                throw new TileDriveError("'v' must be followed by a bank letter A-Z");
+            const slot = bankSlot(prog[i + 1]);
+            if (slot < 0) {
+                throw new TileDriveError("'v' must be followed by a bank (a letter or a digit)");
             }
-            const content = bank[letter.charCodeAt(0) - 65].split("");
+            const content = bank[slot].split("");
             spliced += content.length;
             if (spliced > MAX_EXPANSION) {
                 throw new TileDriveError("expansion limit exceeded");
             }
-            prog.splice(i + 1, 0, ...content);
+            prog.splice(i + 2, 0, ...content);
+            offset += content.length;
+            i++; // continue at the end of the operand
             continue;
         }
         if (ch === "+") {
+            const plusAt = i;
             const digitChar = prog[++i];
             const reps = digitChar !== undefined && /[0-9a-z]/i.test(digitChar)
                 ? parseInt(digitChar, 36)
@@ -2448,18 +2622,27 @@ function execute(current, script, set) {
                 throw new TileDriveError("'+' must be followed by a base-36 repetition count (0-9, a-z)");
             }
             const target = prog[++i];
+            const opStart = i;
+            const slot = bankSlot(target);
+            // Width of the instruction text: "+", the count, and the operand (a
+            // bank operand, or the whole [block]).
+            const opEnd = target === "[" ? findBlockEnd(prog, i) : i;
+            const width = opEnd - plusAt + 1;
+            // The animation reads the operand once, before the program is spliced
+            // (afterwards the operand tokens are overwritten).
+            const plusOp = anim ? readOperand(prog, opStart, animSeed(), "+") : null;
+            const plusSteps = plusOp
+                ? expandForAnimation("+", reps, opStart, () => plusOp)
+                : [];
             let content;
             if (target === "[") {
-                const end = findBlockEnd(prog, i);
-                content = prog.slice(i + 1, end);
-                prog.splice(i, end - i + 1); // drop the block token
-                i--; // position now starts the spliced repetitions
+                content = prog.slice(opStart + 1, opEnd);
             }
-            else if (target !== undefined && target >= "A" && target <= "Z") {
-                content = bank[target.charCodeAt(0) - 65].split("");
+            else if (slot >= 0) {
+                content = bank[slot].split("");
             }
             else {
-                throw new TileDriveError("'+N' must be followed by a bank letter A-Z or a [block]");
+                throw new TileDriveError("'+N' must be followed by a bank letter or digit, or a [block]");
             }
             spliced += content.length * reps;
             if (spliced > MAX_EXPANSION) {
@@ -2468,29 +2651,43 @@ function execute(current, script, set) {
             const copies = [];
             for (let r = 0; r < reps; r++)
                 copies.push(...content);
-            prog.splice(i + 1, 0, ...copies);
+            if (anim)
+                captureAnim(plusAt, width, copies, plusSteps);
+            // The instruction's whole text (operator, count, operand) is in the
+            if (target === "[") {
+                prog.splice(opStart, opEnd - opStart + 1, ...copies);
+                i = opStart - 1; // continue just before the copies
+            }
+            else {
+                prog.splice(opEnd + 1, 0, ...copies);
+            }
+            offset += copies.length + 1 - width;
             continue;
         }
         if (ch === "m") {
             // Mix: interleave the chunks of two banks. The first operand names
             // the primary source, the second the secondary source. Each operand
             // is a bank letter A-Z or an anonymous [block] (like "+N").
-            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
-                direction: initial.direction,
-                colour: initial.colour,
-                leaveTrail: initial.leaveTrail,
-            });
+            const seed = animSeed();
             const o1 = readOperand(prog, i + 1, seed, "m");
             const o2 = readOperand(prog, o1.end + 1, seed, "m");
-            const mixed = mixChunks(splitChunks(o1.text), splitChunks(o2.text));
+            const mixed = mixChunks(mixChunkList(o1.text), mixChunkList(o2.text));
             const content = mixed.split("");
+            // The steps come from the operands already read above (a [block] is
+            // not re-expanded a second time).
+            const mixSteps = anim
+                ? expandForAnimation("m", 0, i + 1, (j) => j === i + 1 ? o1 : j === o1.end + 1 ? o2 : readOperand(prog, j, animSeed(), "m"))
+                : [];
             spliced += content.length;
             if (spliced > MAX_EXPANSION) {
                 throw new TileDriveError("expansion limit exceeded");
             }
-            // Drop the two operand tokens and splice the mixed program in
-            // right after the 'm' (which stays in place and is skipped).
+            // The mixed program replaces the "m" and all of its operand tokens
+            // (which the loop then runs).
+            if (anim)
+                captureAnim(i, o2.end - i + 1, content, mixSteps);
             prog.splice(i + 1, o2.end - i, ...content);
+            offset += content.length + 1 - (o2.end - i + 1);
             continue;
         }
         if (ch === "f") {
@@ -2511,6 +2708,7 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i + 1, o2.end - i, ...content);
+            offset += content.length + 1 - (o2.end - i + 1);
             continue;
         }
         if (ch === "|") {
@@ -2528,6 +2726,7 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i + 1, o.end - i, ...content);
+            offset += content.length + 1 - (o.end - i + 1);
             continue;
         }
         if (ch === "/") {
@@ -2546,6 +2745,7 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i + 1, o.end - i, ...content);
+            offset += content.length + 1 - (o.end - i + 1);
             continue;
         }
         if (ch === "s") {
@@ -2630,10 +2830,12 @@ function execute(current, script, set) {
                     const end = findBlockEnd(prog, j);
                     return { chars: prog.slice(j + 1, end), end };
                 }
-                if (t !== undefined && t >= "A" && t <= "Z") {
-                    return { chars: bank[t.charCodeAt(0) - 65].split(""), end: j };
+                // A bank operand: a letter in either case or a digit (see bankSlot).
+                const slot = bankSlot(t);
+                if (slot >= 0) {
+                    return { chars: bank[slot].split(""), end: j };
                 }
-                throw new TileDriveError("'?' must be followed by two banks (A-Z or [blocks])");
+                throw new TileDriveError("'?' must be followed by two banks (letters, digits or [blocks])");
             };
             const o1 = readBank(i + 1);
             const o2 = readBank(o1.end + 1);
@@ -2642,16 +2844,21 @@ function execute(current, script, set) {
             if (spliced > MAX_EXPANSION) {
                 throw new TileDriveError("expansion limit exceeded");
             }
+            // The chosen bank replaces the "?" and ALL of its operand tokens. (The
+            // second bank is one token wide or a [block]; consuming it whole keeps
+            // a mixed-width pair from leaving a stray bank to run.)
             prog.splice(i + 1, o2.end - i, ...chosen);
+            offset += chosen.length + 1 - (o2.end - i + 1);
             continue;
         }
         if (ch === "x") {
             flushRotate();
-            const letter = prog[++i];
-            if (letter === undefined || letter < "A" || letter > "Z") {
-                throw new TileDriveError("'x' must be followed by a bank letter A-Z");
+            const slot = bankSlot(prog[i + 1]);
+            if (slot < 0) {
+                throw new TileDriveError("'x' must be followed by a bank (a letter or a digit)");
             }
-            bank[letter.charCodeAt(0) - 65] = history;
+            i++;
+            bank[slot] = history;
             for (const poly of set.list()) {
                 updates.push({ kind: "remove", polygon: poly });
                 set.remove(poly.id);
@@ -2739,7 +2946,13 @@ function execute(current, script, set) {
             cur = grown;
     }
     flushRotate();
-    return { current: cur, updates, history };
+    if (!anim)
+        return { current: cur, updates, history };
+    // Every descriptor's `program` is the original script; `at`/`text` locate
+    // the expansion within it (normalised: "," and "." became "<", ">").
+    for (const a of anim)
+        a.program = script;
+    return { current: cur, updates, history, animations: anim };
 }
 /**
  * Reverse a list of updates from execute(), restoring the set's prior
@@ -2953,6 +3166,9 @@ globalThis.TDAI = {
     toSVG,
     TileDriveError,
     SIDES_BY_INSTRUCTION,
+    splitChunks,
+    mixChunkList,
+    expandForAnimation,
     bank,
     resetBank,
   };
@@ -2970,7 +3186,7 @@ globalThis.TDAI = {
   // '"' and "'" are the two colour steps; they must be editable tokens too.
   // Built with fromCharCode so the quotes need no escaping in this template.
   const STEPS = String.fromCharCode(34, 39);
-  const SINGLE = new Set([...DIGITS, ...COLOUR_CHARS, ...TURNS, ...STEPS, "t", "{", "}"]);
+  const SINGLE = new Set([...DIGITS, ...COLOUR_CHARS, ...TURNS, ...STEPS, "t", "{", "}", ":"]);
 
   const canvas = document.getElementById("canvas");
   const stage = document.getElementById("stage");
@@ -3108,11 +3324,12 @@ globalThis.TDAI = {
   }
 
   // The simple-language tokens the editor understands and shows (the code
-  // panel only renders these). A bank's stored program is copied into the
-  // editor as these plain instructions — never as x/v.
+  // panel only renders these, and an inlined operator result becomes these).
+  // This includes the inert ":" glue, so a stored bank keeps its chunk joins.
   function simpleTokens(chars) {
     return [...chars].filter((c) => SINGLE.has(c));
   }
+
 
   // "xL" button: store the program that is currently on the canvas into
   // bank L, then clear the editor. This is exactly what "xL" does (copy the
@@ -3132,9 +3349,9 @@ globalThis.TDAI = {
   // instructions, so the canvas shows the result and the code panel lists
   // exactly those instructions (and no "v").
   function runBank(L) {
-    const chars = expandBankOperator("v" + L);
-    if (!chars || !chars.length) { syncBanks(); return; }
-    insertTokens(chars);
+    const res = expandBankOperator("v" + L);
+    if (!res || !res.chars || !res.chars.length) { syncBanks(); return; }
+    insertTokens(res.chars, res.steps);
     scrollCaretIntoView();
     syncBanks();
   }
@@ -3229,8 +3446,20 @@ globalThis.TDAI = {
       }
       const geom = makeGeometry();
       const set = new T.PolygonSet(geom);
-      const r = T.execute(seedCurrent(geom), opText, set);
-      return simpleTokens(r.history);
+      const r = T.execute(seedCurrent(geom), opText, set, { animate: true });
+      // The code the operator contributes to the editor: every character
+      // of the executed program that the editor shows, ":" glue included
+      // (it is kept so a later x/m sees it).
+      const chars = simpleTokens(r.history);
+      // The animation steps for a "+"/"m" command: our expansion concatenates
+      // every step (they are chunks of exactly the inlined program). For any
+      // other operator the steps are ignored.
+      let steps = null;
+      if ((opText[0] === "+" || opText[0] === "m") && r.animations && r.animations.length) {
+        steps = [];
+        for (const a of r.animations) for (const st of a.steps) steps.push(st.text);
+      }
+      return { chars, steps, history: r.history };
     } catch (e) {
       return null;
     } finally {
@@ -3239,13 +3468,13 @@ globalThis.TDAI = {
   }
 
   // Run a completed bank command. x copies; everything else inlines its
-  // expanded result as plain instructions.
+  // expanded result as plain instructions (animating + and m chunk by chunk).
   function runBankCommand(cmd, operand) {
     if (cmd === "x") { copyToBank(operand); return; }
     if (cmd === "v") { runBank(operand); return; }
-    const chars = expandBankOperator(cmd + operand);
-    if (!chars || !chars.length) { syncBanks(); return; }
-    insertTokens(chars);
+    const res = expandBankOperator(cmd + operand);
+    if (!res || !res.chars || !res.chars.length) { syncBanks(); return; }
+    insertTokens(res.chars, res.steps);
     scrollCaretIntoView();
     syncBanks();
   }
@@ -3394,6 +3623,9 @@ globalThis.TDAI = {
         if (left) cur.left(); else cur.right();
         continue;
       }
+      // ":" is chunk glue for a later "m": inert when drawn (like whitespace),
+      // but kept in the code so it survives into a bank.
+      if (ch === ":") continue;
       if (ch === "t") { cur.leaveTrail = !cur.leaveTrail; continue; }
       const ci = COLOUR[ch];
       if (ci !== undefined) {
@@ -3430,7 +3662,7 @@ globalThis.TDAI = {
     codeEl.innerHTML = "";
     statusEl.classList.remove("error");
     try {
-      model = interpret(tokens.join(""));
+      model = interpret(visibleTokens().join(""));
     } catch (err) {
       model.error = err;
     }
@@ -3801,10 +4033,121 @@ globalThis.TDAI = {
   // ---- Code panel --------------------------------------------------
   function tokenClass(ch) {
     if (ch === "{" || ch === "}") return "tk-brace";
+    if (ch === ":") return "tk-glue";
     if (SIDES[ch] !== undefined) return "tk-dig";
     if (COLOUR[ch] !== undefined) return "tk-col";
     if (TURNS.indexOf(ch) >= 0) return "tk-trn";
     return "tk-other";
+  }
+
+  // ---- Animation: reveal "+" and "m" expansions chunk by chunk ---------
+  // A bank command (+ or m) is expanded to plain tokens and inserted in one
+  // go, so the code panel would normally jump by the whole program. Instead
+  // the tokens are put in the stream right away, but for the duration of
+  // the animation the panel shows only the chunks revealed so far and the
+  // canvas is re-interpreted to match, one chunk per step. The step list
+  // comes from the library's execute({ animate: true }) descriptor, which
+  // chunks a bank's program the same way the language does (a chunk is one
+  // polygon plus the colour / turn / trail instructions that follow it).
+  //
+  //   anim = { start, end, steps: [string], shown }
+  // where [start, start + sum(steps[0..shown) lengths)) is the part of the
+  // real token stream currently visible and end is where the expansion
+  // stops. Space (or any other key) finishes the animation immediately; the
+  // speed slider under the code panel sets the per-step delay.
+  const animSpeed = document.getElementById("anim-speed");
+  const animVal = document.getElementById("anim-val");
+  let anim = null;
+  let animTimer = null;
+
+  // The slider's 0..100 maps to milliseconds logarithmically: 2000 ms at 0,
+  // 1 ms at 100, so both slow and very fast settings are reachable.
+  function animStepMs() {
+    const v = animSpeed ? Number(animSpeed.value) : 55;
+    const ms = Math.round(2000 * Math.pow(0.0005, v / 100));
+    return Math.max(1, ms);
+  }
+
+  function updateAnimLabel() {
+    if (!animVal) return;
+    const ms = animStepMs();
+    animVal.textContent = ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms + " ms";
+  }
+
+  // Total characters the revealed steps contribute to the expansion,
+  // kept running on the animation so each frame costs one addition.
+  function animShownChars() {
+    return anim.shownChars;
+  }
+
+  // The token stream the code panel and the canvas use right now: the real
+  // tokens, cut back to the revealed part while an animation is running.
+  function visibleTokens() {
+    if (!anim) return tokens;
+    const keep = anim.start + animShownChars();
+    return keep >= anim.end ? tokens : tokens.slice(0, keep);
+  }
+
+  // True for a token inside the chunk revealed by the latest animation step
+  // (the last steps[shown - 1] characters of the visible expansion).
+  function freshToken(index) {
+    if (!anim || anim.shown === 0) return false;
+    const keep = anim.start + animShownChars();
+    const chunk = anim.steps[anim.shown - 1].length;
+    return index < keep && index >= keep - chunk;
+  }
+
+  if (animSpeed) {
+    animSpeed.addEventListener("input", () => {
+      updateAnimLabel();
+      // Reschedule at the new speed if a step is pending.
+      if (anim && !animTimer) animStep();
+    });
+    updateAnimLabel();
+  }
+
+  // Begin animating the tokens inserted at [start, end), stepping through
+  // steps (one chunk per step). Returns true if an animation started.
+  function startAnim(start, end, steps) {
+    clearTimeout(animTimer);
+    animTimer = null;
+    if (!steps || !steps.length || steps.length < 2) {
+      anim = null;
+      return false;
+    }
+    anim = { start, end, steps, shown: 0, shownChars: 0 };
+    animStep(); // reveal the first chunk right away
+    return true;
+  }
+
+  // Reveal the next chunk, then schedule the one after; finish at the end.
+  function animStep() {
+    if (!anim) return;
+    if (anim.shown < anim.steps.length) {
+      anim.shown++;
+      anim.shownChars += anim.steps[anim.shown - 1].length;
+      animTimer = setTimeout(animStep, animStepMs());
+      refresh();
+    } else {
+      finishAnim();
+    }
+  }
+
+  // Jump to the end (Space) or settle after the last step.
+  function finishAnim() {
+    clearTimeout(animTimer);
+    animTimer = null;
+    if (!anim) return;
+    anim = null;
+    refresh();
+    scrollCaretIntoView();
+  }
+
+  // Drop a running animation without re-rendering (the caller refreshes).
+  function cancelAnim() {
+    clearTimeout(animTimer);
+    animTimer = null;
+    anim = null;
   }
 
   // Lay the token stream out as indented, wrapped lines. Each "{" ends
@@ -3815,8 +4158,9 @@ globalThis.TDAI = {
     const lines = [];
     let cur = { indent: 0, items: [] };
     const push = () => { lines.push(cur); };
-    for (let i = 0; i < tokens.length; i++) {
-      const ch = tokens[i];
+    const vis = visibleTokens();
+    for (let i = 0; i < vis.length; i++) {
+      const ch = vis[i];
       if (ch === "{") {
         cur.items.push({ ch, index: i });
         push();
@@ -3855,7 +4199,7 @@ globalThis.TDAI = {
       for (const it of ln.items) {
         if (it.index === cursor) { div.appendChild(makeCaret()); caretPlaced = true; }
         const span = document.createElement("span");
-        span.className = "tok clickable " + tokenClass(it.ch);
+        span.className = "tok clickable " + tokenClass(it.ch) + (freshToken(it.index) ? " anim-fresh" : "");
         span.textContent = it.ch;
         // Clicking a token moves the caret to just after it (the same
         // position a tile click lands on), so the highlight follows. Flag it
@@ -4052,15 +4396,14 @@ globalThis.TDAI = {
   function runExpert() {
     expertError.hidden = true;
     expertError.textContent = "";
-    let history;
+    let result;
     // Lower-case bank labels in operand slots become upper-case (vg -> vG).
     const script = normalizeExpertBanks(expertScript.value);
     expertScript.value = script;
     try {
       const geom = makeGeometry();
       const set = new T.PolygonSet(geom);
-      const r = T.execute(seedCurrent(geom), script, set);
-      history = r.history;
+      result = T.execute(seedCurrent(geom), script, set, { animate: true });
     } catch (err) {
       expertError.textContent = "ERROR: " + (err && err.message ? err.message : String(err));
       expertError.hidden = false;
@@ -4069,11 +4412,52 @@ globalThis.TDAI = {
     // The history is the instructions that actually ran, as single
     // characters, so it is exactly what the page's code panel shows and the
     // canvas re-renders to the same result.
+    cancelAnim();
+    const history = result.history;
     tokens = simpleTokens(history);
     cursor = tokens.length;
     pendingBranch = null;
+    // Animate the first "+" / "m" expansion of the run and replay its
+    // chunks; later expansions just appear with it. The descriptor's at
+    // field indexes the script as written, but the run can skip characters
+    // (a cancelled rotation pair), so map from the history text, whose
+    // characters are exactly the tokens shown.
+    const anims = result.animations || [];
+    const a = anims.length ? anims[0] : null;
+    if (a && a.steps.length > 1) {
+      // Locate the expansion in the history by its written text: the
+      // descriptor's at field indexes the script as written, not the tokens
+      // shown (a cancelled rotation pair or a dropped "0" count shifts it).
+      const at = locateHistory(history, a.program, a.at);
+      const start = at < 0 ? -1 : tokenIndexForChar(history, at);
+      const end = start + a.steps.reduce((n, st) => n + st.text.length, 0);
+      if (start >= 0 && !(end > tokens.length) && startAnim(start, end, a.steps.map((st) => st.text))) {
+        scrollCaretIntoView();
+        return;
+      }
+    }
     refresh();
     scrollCaretIntoView();
+  }
+
+  // The history character index where an instruction's written text begins:
+  // the splice point may be taken from the descriptor when nothing before it
+  // was dropped, and locateHistory checks exactly that.
+  function locateHistory(history, script, at) {
+    const ranPrefix = history.slice(0, at);
+    const writtenPrefix = script.slice(0, at);
+    if (ranPrefix === writtenPrefix) return at;
+    return -1;
+  }
+
+  // Index into simpleTokens(history) of the token that starts at character
+  // pos of history (characters the editor drops are skipped).
+  function tokenIndexForChar(history, pos) {
+    let n = 0;
+    for (let i = 0; i < history.length && i < pos; i++) {
+      if (SINGLE.has(history[i])) n++;
+    }
+    return n;
   }
 
   expertToggle.addEventListener("click", () => toggleExpert());
@@ -4108,12 +4492,18 @@ globalThis.TDAI = {
   }
 
   // Paste or drop several tokens: they land after the caret, so no pending
-  // pair can span them.
-  function insertTokens(chars) {
+  // pair can span them. steps, when given, animates them in chunk by
+  // chunk instead of showing them all at once (see startAnim).
+  function insertTokens(chars, steps) {
     pendingBranch = null;
+    // A new insertion supersedes a running one: settle it first so its
+    // timer cannot fire over the new tokens.
+    if (anim) finishAnim();
     if (!chars.length) return;
+    const start = cursor;
     insertSiblings(chars);
-    refresh();
+    const end = cursor;
+    if (!steps || !startAnim(start, end, steps)) refresh();
   }
 
   function moveCaretTo(pos) {
@@ -4599,6 +4989,15 @@ globalThis.TDAI = {
     return svgWrap('<text x="14" y="18.6" font-size="17" font-weight="800" text-anchor="middle" ' +
       'fill="#059669">' + esc(ch) + "</text>");
   }
+  // The chunk-glue button: two polygons joined by a colon, with the ":" key
+  // caption below — the icon mirrors what the token does in a mix.
+  function glueIcon() {
+    return svgWrap('<rect x="3.5" y="3.5" width="8" height="8" rx="1.5" fill="none" stroke="#b45309" ' +
+      'stroke-width="1.4"/><rect x="16.5" y="3.5" width="8" height="8" rx="1.5" fill="none" ' +
+      'stroke="#b45309" stroke-width="1.4"/><text x="14" y="10.6" font-size="9" font-weight="800" ' +
+      'text-anchor="middle" fill="#b45309">:</text>' +
+      '<text x="14" y="22" font-size="12" font-weight="800" text-anchor="middle" fill="#b45309">:</text>');
+  }
   // The clear button: a dark "c" with the rest of the word in grey, like the
   // old bottom-bar button, sized to sit among the square toolbar icons.
   function clearIcon() {
@@ -4694,6 +5093,7 @@ globalThis.TDAI = {
     l.className = "tb-label";
     l.textContent = label;
     g.appendChild(l);
+    // Rows hold up to five buttons in order.
     for (let i = 0; i < specs.length; i += 5) {
       const row = document.createElement("div");
       row.className = "tb-row";
@@ -5011,6 +5411,8 @@ globalThis.TDAI = {
       { key: "'", title: "step the colour back through the rainbow — key " + JSON.stringify("'"),
         icon: stepIcon(SQ, true) },
       { key: "{", title: "insert { } around the caret — key " + JSON.stringify("{"), icon: braceIcon("{") },
+      { key: ":", title: "glue chunks: joins the polygon before it to the one after it when a bank is mixed with m — key " + JSON.stringify(":"),
+        icon: glueIcon() },
     ];
     // Clear and backspace share a dedicated second row: both edit what is
     // already in the code rather than inserting a new instruction.
@@ -5295,6 +5697,16 @@ globalThis.TDAI = {
     if (e.isComposing) return;
     const k = e.key;
     keystroke = true;   // the focusout below must not read this as a blur
+    // Space jumps to the end of a running animation (and is otherwise inert,
+    // since the language ignores whitespace).
+    if (k === " ") {
+      e.preventDefault();
+      if (anim) finishAnim();
+      return;
+    }
+    // Any other key interrupts a running animation so editing is never raced
+    // by the timer; the script is left fully expanded.
+    if (anim) finishAnim();
     // A pending x/v prompt owns the keyboard until a letter is chosen or the
     // user cancels it.
     if (pendingBank) {
@@ -5533,6 +5945,16 @@ globalThis.TDAI = {
     runBank: (L) => runBank(L),
     // Pending x/v prompt state.
     get pendingBank() { return pendingBank ? pendingBank.cmd + pendingBank.parts.join("") : null; },
+    // Animation hooks for the DOM tests: whether a +/m expansion is being
+    // revealed, how many of its chunks are shown, and the visible program.
+    get animating() { return !!anim; },
+    get animShown() { return anim ? anim.shown : 0; },
+    get animTotal() { return anim ? anim.steps.length : 0; },
+    get visibleCode() { return visibleTokens().join(""); },
+    // The per-step delay (ms) the speed slider currently selects.
+    get animStepMs() { return animStepMs(); },
+    // Step the animation immediately, as the pending timer would.
+    animTick: () => { if (anim) { clearTimeout(animTimer); animTimer = null; animStep(); } },
     // The first-tile preview for a side count and a pointer height: where
     // its centre is, and whether one of its vertices is on the axis.
     previewCentre: (n, worldY) => {

@@ -241,11 +241,11 @@ them exactly (ids, directions and colours included).
 | `"` / `'` | step the current colour forward through the permutation `(01234567)(89)` / back through `(07654321)(89)` (the inverse); persists like a colour letter when the trail is on |
 | `t` | toggle the current polygon's `leaveTrail` (inherited by everything grown from it; default **on**) |
 | `{` / `}` | save / restore the current polygon (position, direction, colour, trail): growth branches inside the braces and resumes from the saved polygon afterwards; polygons made inside stay in the set |
-| `vA`–`vZ` | execute the program stored in bank slot A–Z inline |
+| `vA`–`vZ` | execute the program stored in bank slot A–Z inline. Any bank operand below is one character: a letter (either case — `a` is bank A) or a digit naming the bank by number (`v1`, `m45`; in an operand slot a digit can only be a bank) |
 | `xA`–`xZ` | erase the PolygonSet (as reversible removals), store the instruction history that produced its contents into bank slot A–Z, and reset the current polygon to a fresh copy of the initial one (the empty polygon centered on (0,0)) |
 | `[...]` | anonymous bank: the enclosed program is spliced in and executed once |
-| `+`N + target | repeat-target: `N` is a base-36 count (`0`–`9`, `a`=10 .. `z`=35); the target is a bank letter or a `[block]`. `+7A` appends bank A seven times; `+5[4o5b]` splices `4o5b` five times |
-| `mRS` | mix: interleave the **chunks** of bank R (primary) with those of bank S (secondary), splicing the result in at the current position. A chunk is one polygon instruction plus the colour/turn/trail/brace instructions up to the next polygon (a new chunk begins when a new polygon is introduced). The secondary bank is cyclically replenished when it runs out; when the primary runs out, exactly one more secondary chunk is appended and the mix ends. Either operand may be a `[block]`. E.g. `A="5p5p5p5p"`, `B="4o"`, `mAB` → `5p4o5p4o5p4o5p4o` |
+| `+`N + target | repeat-target: `N` is a base-36 count (`0`–`9`, `a`=10 .. `z`=35); the target is a bank operand or a `[block]`. `+7A` appends bank A seven times; `+5[4o5b]` splices `4o5b` five times. With `{ animate: true }` it reveals one whole copy per step (repetition is not chunked) (see [Animating `+` and `m`](#animating--and-m)) |
+| `mRS` | mix: interleave the **chunks** of bank R (primary) with those of bank S (secondary), splicing the result in at the current position. A chunk is one polygon instruction plus the colour/turn/trail/brace instructions up to the next polygon (a new chunk begins when a new polygon is introduced; a `:` joins the polygons either side of it into one chunk). The secondary bank is cyclically replenished when it runs out; when the primary runs out, exactly one more secondary chunk is appended and the mix ends. Either operand may be a `[block]`. E.g. `A="5p5p5p5p"`, `B="4o"`, `mAB` → `5p4o5p4o5p4o5p4o`. With `{ animate: true }` the chunks alternate A, B, A, B, ... one per step |
 | `fRS` | format: re-chunk bank R (primary) using the colon pattern of bank S (the format). The primary's `:` markers are stripped and each of its chunks supplies one polygon slot; bank S is split into format units (honouring its colons) which cycle to set how many slots each group holds and where `:` goes. The primary dictates the output length; the format repeats when it runs out. Operands may be `[blocks]`. E.g. `f[+a[5]][3:3]` → `5:55:55:55:55:5` |
 | `\|R` | mirror: execute the mirror of bank R (clockwise ↔ counter-clockwise), like `vR` but reflected. Every `<`/`>` is swapped and each odd-sided digit gains a compensating `<` (correcting the right-leaning default direction); the trailing pairs cancel as usual. Operand may be a `[block]`. E.g. `A="46>46<"`, `\|A` → `46<46>`; `A="454>5<"` → `45<4<5` |
 | `/R` | backup: execute the reverse of bank R (walk the path back to its start). The polygon chunks are emitted in reverse order with every `<`/`>` swapped and a compensating `<` after each odd-sided digit. Operand may be a `[block]`. E.g. `/[44>44>4<46<4]` → `46>44>4<44<4`; `/A 2> vA 2>` always returns the current to the origin line |
@@ -319,6 +319,35 @@ undo(set, updates); // exact rewind: set empty again
 ```
 
 Unknown characters throw `TileDriveError`.
+
+### Animating `+` and `m`
+
+`execute` accepts an `opts` argument; passing `{ animate: true }` returns,
+in `animations`, one descriptor per `+N` / `m` instruction. Each splits
+the program the instruction contributes into animation steps:
+- `+N` (repeat) is **not** chunked: each step is one whole copy of the
+  operand's program. `+5A` is five steps whatever A contains, e.g. with
+  A stored by `+a[4o5b] > xA` each step is the full ten-copy program.
+- `m` (mix) is chunked: one step per chunk of the interleaved output,
+  `A`'s first chunk, `B`'s first chunk, `A`'s next, ... until the mix is
+  finished. A chunk is one polygon plus its trailing colour/turn/trail/
+  brace instructions, and a `:` joins the polygons either side of it into
+  one chunk — so a bank like `4r:6{4o5b:3:3}` mixes as three chunks. With
+  D = the ten squares from `+a[5] > xD` (ten chunks) and C = one
+  colon-joined run such as `4':4{,:4:4:6}:3:3 > xC` (one chunk), `mDC` is
+  20 steps: ten D chunks and ten C chunks.
+
+Nothing about the executed result changes.
+
+```ts
+const { animations } = execute(defaultCurrent(), "+4A", set, { animate: true });
+animations![0].steps.map((s) => s.text); // ["4", "4", "4", "4"]
+```
+
+A descriptor's `program` is the executed script and `at`/`text.length`
+locate the expansion in it, so a UI can show the script at step k by
+replacing that span with the first k + 1 steps concatenated (see
+`expandForAnimation` for the chunking rules).
 
 ### Display
 
@@ -400,10 +429,11 @@ This project lives on `/storage` (shared Android storage), which is mounted
 ```sh
 npm install --no-bin-links
 npm run typecheck   # tsc --noEmit
-npm test            # build + node:test (308 tests)
+npm test            # build + node:test (334 tests)
 npm run build       # emit dist/
 npm run simple      # regenerate SimpleTests.html (20 scripted scenes)
 npm run tester      # regenerate TDTest.html (interactive language tester)
+npm run tilepaint   # regenerate TilePaint.html (drag editor, animated bank cmds)
 ```
 
 ## TDTest — interactive tester
@@ -416,6 +446,29 @@ its active edge in red, and the seed line as a bold dashed overlay. A stats
 bar reports tiles, adds/deletes/rotates, the current polygon's attributes,
 and which banks were filled; language errors surface inline. The page is
 regenerated from the built library with `npm run tester`.
+
+## TilePaint — drag to grow, with animated bank commands
+
+`TilePaint.html` is a self-contained click-and-drag editor: drag from a tile
+to paint a branch, drag empty space to start, and click a tile to jump to the
+instruction that created it. The code panel lists the executed instructions,
+including the `:` chunk glue — type `:` or use its button in the **commands**
+group of the toolbox (it sits after `{`); it draws nothing but stays in the
+code, and a bank stored with `x` keeps its `:`, so a later `m` sees it.
+
+The bank commands **`+` (repeat) and `m` (mix)** are animated: the program
+they contribute is added to the code one step at a time — a whole copy of
+the bank per step for `+5A` (so `+5A` always has five steps, however many
+polygons `A` holds), and one chunk from A then one from B, alternating
+until the mix is finished, for `mAB` (a `:` joins the polygons around it
+into a single chunk) — with each new step drawn on the canvas as it
+appears. Press **Space** to jump straight to the end of a running animation
+(any other key also ends it). The **speed slider** at the bottom of the
+"code — executed instructions" panel sets how long each step lasts (2 s down
+to 1 ms) and takes effect immediately, even mid-animation. The same animation
+runs when a bank command is entered with the keyboard, from the pending-bank
+prompt, or via the expert `run` box. Regenerate the page with
+`npm run tilepaint`.
 
 ## Roadmap
 

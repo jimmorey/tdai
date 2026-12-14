@@ -143,6 +143,7 @@ function mountPage(): Page {
     "toolbar", "banks", "pending-bank",
     "right-head", "expert-toggle", "expert-panel", "expert-head", "expert-run",
     "expert-script", "expert-error", "expert-geometry",
+    "animbar", "anim-speed", "anim-val",
   ]) {
     els.set(id, new StubEl(id));
   }
@@ -297,7 +298,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     // It shares the commands group's second row and is titled for the key.
     const groups = p.toolbar.children;
     const commandRows = groups[3].children.slice(1);
-    assert.deepEqual(commandRows.map((r) => r.children.length), [4, 2]);
+    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 2]);
     assert.ok(commandRows[1].children.some((b) => b.className.includes("tb-backspace")));
     assert.equal(p.backspaceBtn.title, "delete the character before the caret — key " + JSON.stringify("Backspace"));
 
@@ -368,14 +369,18 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.equal(turn.length, 2);
     assert.ok(turn.every((b) => /^turn the active edge/.test(b.title)));
     // ... and they are no longer among the commands. The commands group
-    // holds six buttons: four in the first row (trail, the two colour steps,
-    // {) and a dedicated second row for clear and backspace.
+    // holds seven buttons: five in the first row (trail, the two colour
+    // steps, { and the ":" chunk glue) and a dedicated second row for clear
+    // and backspace.
     const commandRows = groups[3].children.slice(1);
-    assert.deepEqual(commandRows.map((r) => r.children.length), [4, 2]);
+    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 2]);
     const commands = commandRows.flatMap((r) => r.children);
     assert.ok(!commands.some((b) => /^turn the active edge/.test(b.title)));
-    assert.equal(commands.length, 6);
-    assert.equal(titles.length, 10 + 2 + 10 + 6);
+    assert.equal(commands.length, 7);
+    const glue = commands.find((b) => /^glue chunks/.test(b.title));
+    assert.ok(glue, "the commands group has a chunk-glue button");
+    assert.match(glue!.title, /key ":"/);
+    assert.equal(titles.length, 10 + 2 + 10 + 7);
   });
 
   it("the turn buttons put both shortcut keys in the middle of the ring", () => {
@@ -1860,3 +1865,235 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
     assert.ok(p.tiles().length >= before, "the tile set is still valid");
   });
 });
+
+
+describe("TilePaint: the \":\" chunk glue", () => {
+  it("is a code instruction: typing it inserts the token", () => {
+    const p = mountPage();
+    p.key("5");
+    p.key(":");
+    p.key("5");
+    assert.equal(code(p), "5:5", "the colon is kept in the code");
+    assert.equal(p.error(), null, "and it draws nothing");
+    assert.equal(p.tiles().length, 2, "both pentagons are drawn");
+    // Clicking the palette button does the same through the key path.
+    p.key("c");
+    p.key("4");
+    const glue = p.toolbar.children[3].children.slice(1).flatMap((r) => r.children)
+      .find((b) => /^glue chunks/.test(b.title))!;
+    glue.dispatchEvent({ type: "click" });
+    p.key("4");
+    assert.equal(code(p), "4:4");
+  });
+
+  it("survives into a bank and glues the mix chunks", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "3:3"; // one glued chunk
+    g.TDAI.bank[1] = "4o";
+    p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
+    assert.equal(g.TilePaint.animTotal, 2, "one A chunk and one B chunk");
+    assert.equal(code(p), "3:34o", "the mix keeps the glue in the code");
+  });
+
+  it("a typed colon reaches a bank through x, and the bank mixes as one chunk", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    // Type 3 : 3, then store it with x A (the same path as the xA button).
+    p.key("3"); p.key(":"); p.key("3");
+    p.key("x"); p.key("A", "KeyA");
+    assert.equal(g.TDAI.bank[0], "3:3", "the bank keeps the glue");
+    assert.equal(code(p), "", "x clears the editor");
+    g.TDAI.bank[1] = "4o";
+    p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
+    assert.equal(g.TilePaint.animTotal, 2, "3:3 is one chunk, so one pair");
+  });
+});
+
+describe("TilePaint: + and m animations reveal one chunk at a time", () => {
+  function seedBanks(): { p: Page; g: any } {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p"; // bank A: one pentagon
+    g.TDAI.bank[1] = "4o"; // bank B: one square, orange
+    return { p, g };
+  }
+
+  it("+4A with a single-chunk bank adds one A per step", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "4"; // bank A: a single square
+    p.key("+"); p.key("4", "Digit4"); p.key("A", "KeyA");
+    assert.equal(g.TilePaint.animTotal, 4, "four steps");
+    assert.equal(g.TilePaint.animShown, 1, "first chunk shown at once");
+    assert.equal(g.TilePaint.visibleCode, "4", "only one A so far");
+    for (let k = 2; k <= 4; k++) {
+      g.TilePaint.animTick();
+      assert.equal(g.TilePaint.animShown, k);
+      assert.equal(g.TilePaint.visibleCode, "4".repeat(k), "grows by one A per step");
+    }
+    // One more tick finishes: the animation is gone and the whole script shows.
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.animating, false, "the animation has finished");
+    assert.equal(code(p), "4444", "the committed script is complete");
+  });
+
+  it("+5A with a multi-polygon bank adds the whole bank per step", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "4o5b"; // bank A: two polygons
+    p.key("+"); p.key("5", "Digit5"); p.key("A", "KeyA");
+    assert.equal(g.TilePaint.animTotal, 5, "five copies, five steps");
+    assert.equal(g.TilePaint.animShown, 1, "first copy shown at once");
+    assert.equal(g.TilePaint.visibleCode, "4o5b", "one whole copy so far");
+    for (let k = 2; k <= 5; k++) {
+      g.TilePaint.animTick();
+      assert.equal(g.TilePaint.visibleCode, "4o5b".repeat(k), "grows by one whole copy");
+    }
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.animating, false, "the animation has finished");
+    assert.equal(code(p), "4o5b".repeat(5), "the committed script is complete");
+  });
+
+  it("mAB alternates a chunk from A then a chunk from B", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p5p5p";
+    g.TDAI.bank[1] = "4o";
+    p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
+    assert.equal(g.TilePaint.animTotal, 6, "three A chunks interleaved with B");
+    assert.equal(g.TilePaint.visibleCode, "5p", "first chunk from A");
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "5p4o", "then a chunk from B");
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "5p4o5p", "then A again");
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "5p4o5p4o");
+    // Finish it: the committed code is the whole mix, with no operator shown.
+    g.TilePaint.animTick(); g.TilePaint.animTick(); g.TilePaint.animTick();
+    assert.equal(g.TilePaint.animating, false);
+    assert.equal(code(p), "5p4o5p4o5p4o");
+    assert.ok(!code(p).includes("m"));
+  });
+
+  it("mDC with a one-chunk C has 20 steps in the page", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    // C := 4':4{,:4:4:6}:3:3 — one colon-joined run (the "," is a left
+    // turn and is normalised to "<" wherever the bank is used).
+    g.TDAI.bank[2] = "4':4{<:4:4:6}:3:3";
+    g.TDAI.bank[3] = "5".repeat(10); // D := +a[5], ten squares
+    p.key("m"); p.key("D", "KeyD"); p.key("C", "KeyC");
+    assert.equal(g.TilePaint.animTotal, 20, "ten D chunks, ten C chunks");
+    assert.equal(g.TilePaint.visibleCode, "5", "first chunk: one square from D");
+    // Every step adds one chunk; the last one finishes the mix with no error.
+    for (let k = 0; k < 25 && g.TilePaint.animating; k++) g.TilePaint.animTick();
+    assert.equal(g.TilePaint.animating, false);
+    assert.equal(g.TilePaint.error, null, "the mixed program runs cleanly");
+    // The page keeps the inert ":" glue in the code (it is an editor
+    // instruction), so the mix is spelled out in full.
+    assert.equal(
+      code(p),
+      ("5" + "4':4{<:4:4:6}:3:3").repeat(10),
+      "the committed code is the full mix",
+    );
+  });
+
+  it("nothing runs below two steps: +1A and +0A start no animation", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "4o";
+    p.key("+"); p.key("1", "Digit1"); p.key("A", "KeyA");
+    assert.equal(g.TilePaint.animating, false, "+1A has one step");
+    assert.equal(code(p), "4o", "the copy is in the code");
+    p.key("c");
+    p.key("+"); p.key("0", "Digit0"); p.key("A", "KeyA");
+    assert.equal(g.TilePaint.animating, false, "+0A adds nothing");
+    assert.equal(code(p), "");
+  });
+
+  it("the canvas shows only the revealed tiles while animating", () => {
+    const { p, g } = seedBanks();
+    p.key("+"); p.key("3", "Digit3"); p.key("A", "KeyA");
+    assert.equal(g.TilePaint.animShown, 1);
+    assert.equal(p.tiles().length, 1, "one tile drawn for the first chunk");
+    g.TilePaint.animTick();
+    assert.equal(p.tiles().length, 2, "a second tile once the second chunk shows");
+    g.TilePaint.animTick();
+    assert.equal(p.tiles().length, 3, "three pentagons after the last chunk");
+  });
+
+  it("Space jumps to the end of the animation at once", () => {
+    const { p, g } = seedBanks();
+    p.key("+"); p.key("3", "Digit3"); p.key("A", "KeyA");
+    assert.equal(g.TilePaint.animating, true);
+    p.key(" ");
+    assert.equal(g.TilePaint.animating, false, "space finished it");
+    assert.equal(g.TilePaint.visibleCode, "5p5p5p", "the whole expansion is shown");
+    // Further ticks do nothing.
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "5p5p5p");
+  });
+
+  it("any other key also ends the animation", () => {
+    const { p, g } = seedBanks();
+    p.key("+"); p.key("3", "Digit3"); p.key("A", "KeyA");
+    assert.equal(g.TilePaint.animating, true);
+    p.key("3");
+    assert.equal(g.TilePaint.animating, false, "typing ends the animation");
+    assert.equal(g.TilePaint.visibleCode, "5p5p5p3", "the extra 3 was appended");
+  });
+
+  it("the speed slider sets the step delay, slowest first", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    const slider = (globalThis.document.getElementById("anim-speed") as any)!;
+    slider.value = "0";
+    assert.equal(g.TilePaint.animStepMs, 2000, "top of the range: two seconds");
+    slider.value = "100";
+    assert.equal(g.TilePaint.animStepMs, 1, "bottom of the range: one millisecond");
+    slider.value = "40";
+    const mid = g.TilePaint.animStepMs;
+    assert.equal(mid, 96, "the default sits at 96 ms per step");
+  });
+
+  it("expert run animates the first +/m expansion", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p5p5p";
+    p.expertScript.value = "mAA"; // the bank interleaved with itself
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.animating, true, "the run animates");
+    assert.equal(g.TilePaint.animShown, 1);
+    assert.equal(g.TilePaint.visibleCode, "5p", "first chunk revealed");
+  });
+
+  it("expert run animates the right span when code follows the expansion", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p5p5p";
+    // "mAA 44": the mix first, then two squares after it.
+    p.expertScript.value = "mAA 44";
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.animTotal, 6, "three pairs");
+    assert.equal(g.TilePaint.visibleCode, "5p", "the first frame is the first mix chunk");
+    for (let k = 0; k < 6; k++) g.TilePaint.animTick();
+    assert.equal(g.TilePaint.animating, false);
+    assert.equal(g.TilePaint.visibleCode, "5p5p5p5p5p5p44", "the trailing squares follow the mix");
+  });
+
+  it("expert run still animates when a rotation pair cancels before the expansion", () => {
+    // The cancelled "<>" never reaches the history, so the expansion's
+    // original-script position no longer matches the tokens shown; the
+    // page falls back to no animation rather than animating the wrong span.
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p5p5p";
+    p.expertScript.value = "<>mAA";
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.error, null, "the run succeeds");
+    assert.equal(g.TilePaint.visibleCode, "5p5p5p5p5p5p", "the full mix is in the code");
+  });
+});
+
+

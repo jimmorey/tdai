@@ -52,6 +52,35 @@ export type Update<P = Vec2> =
   | { kind: "remove"; polygon: RegularPolygon<P> }
   | { kind: "rotate"; id: number; from: number; to: number };
 
+/**
+ * A "+N" or "m" expansion captured for animation (see execute's opts).
+ *
+ * `program` is the executable program (after earlier expansions were
+ * spliced in) with THIS expansion written out in full. Its text occupies
+ * `[at, at + text.length)`. `width` is the length of the instruction as
+ * written (e.g. 3 for "+4A") for reference.
+ *
+ * To show the animation at step k, replace `[at, at + text.length)` of
+ * `program` with the first k + 1 `steps`' texts concatenated.
+ */
+export interface AnimExpansion {
+  /** Start of this expansion's text in `program`. */
+  at: number;
+  /** Length of the instruction as written (3 for "+4A"). */
+  width: number;
+  /** The program the expansion splices in (all steps concatenated). */
+  text: string;
+  /** The executable program with this expansion written out. */
+  program: string;
+  /**
+   * The script's characters split the way the executor consumed them
+   * (whitespace dropped, a cancelled "<>" pair removed): one entry per
+   * character that ran, so a UI can find this expansion in its own
+   */
+  /** The spliced program split into chunks, one chunk per animation step. */
+  steps: AnimStep[];
+}
+
 export interface TileResult<P = Vec2> {
   /** The resulting "current" polygon. */
   current: RegularPolygon<P>;
@@ -59,6 +88,11 @@ export interface TileResult<P = Vec2> {
   updates: Update<P>[];
   /** The instruction history captured (what "x" would store). */
   history: string;
+  /**
+   * The "+N" / "m" expansions, in execution order, when execute() was
+   * called with `opts.animate`; otherwise omitted.
+   */
+  animations?: AnimExpansion[];
 }
 
 /**
@@ -158,10 +192,11 @@ function persist<P>(
  *    chunks of bank S (secondary), splicing the result in at the current
  *    position. A chunk is one polygon instruction together with the
  *    colour/turn/trail/brace instructions that follow it up to the next
- *    polygon; a new chunk begins whenever a new polygon is introduced.
- *    The secondary bank is cyclically replenished from its original
- *    contents whenever it runs out; when the primary bank runs out,
- *    exactly one more secondary chunk is appended and the mix ends.
+ *    polygon; a new chunk begins whenever a new polygon is introduced,
+ *    and a ":" joins the polygons on either side into one composite
+ *    chunk. The secondary bank is cyclically replenished from its
+ *    original contents whenever it runs out; when the primary bank runs
+ *    out, exactly one more secondary chunk is appended and the mix ends.
  *    Either operand may instead be an anonymous block: "m[...][...]".
  *    E.g. bank A="5p5p5p5p", bank B="4o", "mAB" -> "5p4o5p4o5p4o5p4o".
  *  - "fRS": format — re-chunk bank R (primary) using the colon pattern of
@@ -208,6 +243,13 @@ function persist<P>(
  * Every performed effect is recorded as a reversible Update and also
  * returned. Rotations of unattached polygons (e.g. the default current
  * before any digit) are not recorded: they have no effect on the set.
+ *
+ * Pass `{ animate: true }` to also collect an AnimExpansion for every
+ * "+N" and "m" instruction (see expandForAnimation): each splits the
+ * program it contributes into animation steps — "+5A" adds the whole of
+ * A five times (one step per copy), and "mAB" one chunk of A then one of
+ * B alternately — so a UI can reveal them one step at a time. It costs a
+ * little extra work and changes nothing else.
  */
 /** Upper bound on total spliced instructions, guarding runaway recursion. */
 const MAX_EXPANSION = 1_000_000;
@@ -244,6 +286,43 @@ export function splitChunks(s: string): string[] {
       if (cur === null) cur = "";
       cur += ch;
     }
+  }
+  if (cur !== null) out.push(cur);
+  return out;
+}
+
+/**
+ * Split a program into the chunks a "m" mix counts. This is splitChunks,
+ * except that a ":" glues the polygon before it to the polygon after it
+ * into one composite chunk. Every ":" the language leaves in a program is
+ * a glue the user asked for, so for mixing a ":" always joins its two
+ * neighbours (splitChunks' own deferred-":" bookkeeping only matters when
+ * a program starts with a ":"). For example "4r:6{4o5b}" yields "4r:6{"
+ * and "4o" and "5b:3:3}" — each a chunk a 2x2 mix can take. A single
+ * program that is one colon-joined run — polygons, braces and ":"
+ * only, with no free-standing colour/turn/trail instruction — has no
+ * unglued boundary at all, so it is one chunk: "4':4{<:4:4:6}:3:3".
+ */
+export function mixChunkList(s: string): string[] {
+  const out: string[] = [];
+  let cur: string | null = null;
+  let glue = false;
+  for (const ch of s) {
+    if (ch === ":") {
+      // A ":" joins the polygon before it to the one after: keep it in the
+      // current chunk and make the next polygon fall into the same chunk.
+      if (cur === null) cur = "";
+      cur += ch;
+      glue = true;
+      continue;
+    }
+    if (SIDES_BY_INSTRUCTION[ch] !== undefined && !glue) {
+      if (cur !== null) out.push(cur);
+      cur = null;
+    }
+    if (cur === null) cur = "";
+    cur += ch;
+    if (SIDES_BY_INSTRUCTION[ch] !== undefined) glue = false;
   }
   if (cur !== null) out.push(cur);
   return out;
@@ -369,30 +448,108 @@ export function backupText(s: string): string {
   return flipped.reverse().join("");
 }
 
+/** One intermediate state produced by expandForAnimation. */
+export interface AnimStep {
+  /** The program text spliced in by this step (e.g. "4o", "5p"). */
+  text: string;
+  /** Which bank the step's chunk came from ("A".."Z"), or "" if none. */
+  from: string;
+}
+
 /**
- * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank letter A-Z, or an
- * anonymous [block] which is expanded to its instruction history on a
- * throwaway set (resolving nested +, v, m, f and <> cancellations).
- * Returns the operand text and the index of its final token.
+ * Expand a "+N" or "m" instruction into the sequence of programs that it
+ * contributes, one step per animation frame. Nothing is executed and the
+ * banks are only read; concatenating the steps' text yields exactly the
+ * program that the instruction would splice in.
+ *
+ *  - "+N<W>": one step per copy — W's whole program, N times. Repetition
+ *    is deliberately NOT chunked: "+5A" with A="4o5b" is five steps of
+ *    "4o5b", and "+4A" with A="4" is four steps of "4". A count of 0 (or
+ *    an unreadable one) yields one empty step.
+ *  - "m<W1><W2>": one step per chunk of the interleaved output, starting
+ *    with a chunk of W1, then one of W2, and so on (as mixChunks does).
+ *    Chunks are grouped by colons (see mixChunkList), so a two-chunk
+ *    source is never split finer than its colons allow.
+ *
+ * `start` is the "+" count's base-36 value (ignored for "m"); `end` is the
+ * index of the first operand and `readOperand(j)` returns the operand at j
+ * (its text, its final token index, and its bank letter if it names one).
+ */
+export function expandForAnimation(
+  cmd: string,
+  start: number,
+  end: number,
+  readOperand: (j: number) => { text: string; end: number; letter: string },
+): AnimStep[] {
+  const op1 = readOperand(end);
+  if (cmd === "+") {
+    // Repetition is not chunked: each step is one whole copy of the
+    // operand's program, so "+5A" is five steps however many polygons A
+    // holds.
+    const from = op1.letter;
+    if (Number.isNaN(start) || start <= 0) return [{ text: "", from: "" }];
+    const out: AnimStep[] = [];
+    for (let n = 0; n < start; n++) out.push({ text: op1.text, from });
+    return out;
+  }
+  // "m": one step per mixed chunk, starting with a chunk of W1, then one
+  // of W2, and so on (as mixChunks does). Colons group a program's
+  // polygons together for the mix (see mixChunkList).
+  const op2 = readOperand(op1.end + 1);
+  const prim = mixChunkList(op1.text);
+  const sec = mixChunkList(op2.text);
+  if (prim.length === 0) return [{ text: "", from: "" }];
+  const out: AnimStep[] = [];
+  for (let ia = 0; ia < prim.length; ia++) {
+    out.push({ text: prim[ia], from: op1.letter });
+    if (sec.length > 0) {
+      out.push({ text: sec[ia % sec.length], from: op2.letter });
+    }
+  }
+  return out;
+}
+
+/**
+ * The bank slot a bank operand names, or -1 if `tok` is not an operand. A
+ * slot is one character: a letter, read case-insensitively (a lower-case "a"
+ * names bank 10, A — the letter-number rule the base-36 "+" count uses), or a
+ * digit naming a bank by its number in an operand slot, where a digit can
+ * only be a bank number ("m45" mixes banks 4 and 5, "+40" repeats bank 0).
+ */
+function bankSlot(tok: string | undefined): number {
+  if (tok === undefined || tok.length !== 1) return -1;
+  if (tok >= "A" && tok <= "Z") return tok.charCodeAt(0) - 65;
+  if (tok >= "a" && tok <= "z") return tok.toUpperCase().charCodeAt(0) - 65;
+  if (tok >= "0" && tok <= "9") return tok.charCodeAt(0) - 48;
+  return -1;
+}
+
+/**
+ * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank operand (one
+ * character — see bankSlot), or an anonymous [block] which is expanded to its
+ * instruction history on a throwaway set (resolving nested +, v, m, f and
+ * <> cancellations). Returns the operand text, the index of its final
+ * token, and the bank letter it names ("" for a [block]).
  */
 function readOperand<P>(
   prog: string[],
   j: number,
   seed: RegularPolygon<P>,
   cmd: string,
-): { text: string; end: number } {
+): { text: string; end: number; letter: string } {
   const t = prog[j];
   if (t === "[") {
     const end = findBlockEnd(prog, j);
     const inner = prog.slice(j + 1, end).join("");
     const expanded = execute(seed, inner, new PolygonSet<P>(seed.geometry));
-    return { text: expanded.history, end };
+    return { text: expanded.history, end, letter: "" };
   }
-  if (t !== undefined && t >= "A" && t <= "Z") {
-    return { text: bank[t.charCodeAt(0) - 65], end: j };
+  const slot = bankSlot(t);
+  if (slot >= 0) {
+    return { text: bank[slot], end: j, letter: String.fromCharCode(65 + slot) };
   }
   throw new TileDriveError(
-    `'${cmd}' operands must be bank letters A-Z or [blocks]`,
+    `'${cmd}' operands must be a bank (a letter or a digit) or a [block]`,
   );
 }
 
@@ -413,7 +570,9 @@ export function execute<P>(
   current: RegularPolygon<P>,
   script: string,
   set: PolygonSet<P>,
+  opts: { animate?: boolean } = {},
 ): TileResult<P> {
+  const anim: AnimExpansion[] | null = opts.animate ? [] : null;
   // ',' and '.' are the unshifted forms of '<' and '>': accept them as
   // left/right rotation instructions.
   script = script.replace(/,/g, "<").replace(/\./g, ">");
@@ -440,6 +599,45 @@ export function execute<P>(
   let cur = current;
   let history = "";
   let spliced = 0;
+
+  // Animation descriptors report the "+N" / "m" expansion in ORIGINAL-script
+  // coordinates, so the loop index is mapped back through `offset`: the net
+  // growth of every splice so far. Every splicing instruction ([ ], v, +, m,
+  // f, |, /, ?) adds its delta here, not only the two that are animated.
+  let offset = 0;
+  function originalIndex(liveIndex: number): number {
+    return liveIndex - offset;
+  }
+  function captureAnim(
+    at: number,
+    width: number,
+    content: string[],
+    steps: AnimStep[],
+  ): void {
+    if (!anim) return;
+    anim.push({
+      at: originalIndex(at),
+      width,
+      text: content.join(""),
+      steps,
+      program: "", // the caller fills in the original script
+    });
+  }
+
+  // Same shape as the "m" seed below: a copy of the initial current
+  // polygon for expanding [block] operands on a throwaway set.
+  function animSeed(): RegularPolygon<P> {
+    return new RegularPolygon<P>(
+      UNATTACHED_ID,
+      initial.spec,
+      initial.geometry,
+      {
+        direction: initial.direction,
+        colour: initial.colour,
+        leaveTrail: initial.leaveTrail,
+      },
+    );
+  }
 
   // A rotation's update is held pending until we know the next
   // instruction does not cancel it ("<>" / "><" are net-zero pairs).
@@ -511,25 +709,29 @@ export function execute<P>(
         throw new TileDriveError("expansion limit exceeded");
       }
       prog.splice(i, end - i + 1, ...content);
+      offset += content.length - (end - i + 1);
       i--; // reprocess this position, now holding the contents
       continue;
     }
 
     if (ch === "v") {
-      const letter = prog[++i];
-      if (letter === undefined || letter < "A" || letter > "Z") {
-        throw new TileDriveError("'v' must be followed by a bank letter A-Z");
+      const slot = bankSlot(prog[i + 1]);
+      if (slot < 0) {
+        throw new TileDriveError("'v' must be followed by a bank (a letter or a digit)");
       }
-      const content = bank[letter.charCodeAt(0) - 65].split("");
+      const content = bank[slot].split("");
       spliced += content.length;
       if (spliced > MAX_EXPANSION) {
         throw new TileDriveError("expansion limit exceeded");
       }
-      prog.splice(i + 1, 0, ...content);
+      prog.splice(i + 2, 0, ...content);
+      offset += content.length;
+      i++; // continue at the end of the operand
       continue;
     }
 
     if (ch === "+") {
+      const plusAt = i;
       const digitChar = prog[++i];
       const reps =
         digitChar !== undefined && /[0-9a-z]/i.test(digitChar)
@@ -541,17 +743,26 @@ export function execute<P>(
         );
       }
       const target = prog[++i];
+      const opStart = i;
+      const slot = bankSlot(target);
+      // Width of the instruction text: "+", the count, and the operand (a
+      // bank operand, or the whole [block]).
+      const opEnd = target === "[" ? findBlockEnd(prog, i) : i;
+      const width = opEnd - plusAt + 1;
+      // The animation reads the operand once, before the program is spliced
+      // (afterwards the operand tokens are overwritten).
+      const plusOp = anim ? readOperand(prog, opStart, animSeed(), "+") : null;
+      const plusSteps = plusOp
+        ? expandForAnimation("+", reps, opStart, () => plusOp)
+        : [];
       let content: string[];
       if (target === "[") {
-        const end = findBlockEnd(prog, i);
-        content = prog.slice(i + 1, end);
-        prog.splice(i, end - i + 1); // drop the block token
-        i--; // position now starts the spliced repetitions
-      } else if (target !== undefined && target >= "A" && target <= "Z") {
-        content = bank[target.charCodeAt(0) - 65].split("");
+        content = prog.slice(opStart + 1, opEnd);
+      } else if (slot >= 0) {
+        content = bank[slot].split("");
       } else {
         throw new TileDriveError(
-          "'+N' must be followed by a bank letter A-Z or a [block]",
+          "'+N' must be followed by a bank letter or digit, or a [block]",
         );
       }
       spliced += content.length * reps;
@@ -560,7 +771,15 @@ export function execute<P>(
       }
       const copies: string[] = [];
       for (let r = 0; r < reps; r++) copies.push(...content);
-      prog.splice(i + 1, 0, ...copies);
+      if (anim) captureAnim(plusAt, width, copies, plusSteps);
+      // The instruction's whole text (operator, count, operand) is in the
+      if (target === "[") {
+        prog.splice(opStart, opEnd - opStart + 1, ...copies);
+        i = opStart - 1; // continue just before the copies
+      } else {
+        prog.splice(opEnd + 1, 0, ...copies);
+      }
+      offset += copies.length + 1 - width;
       continue;
     }
 
@@ -568,27 +787,27 @@ export function execute<P>(
       // Mix: interleave the chunks of two banks. The first operand names
       // the primary source, the second the secondary source. Each operand
       // is a bank letter A-Z or an anonymous [block] (like "+N").
-      const seed = new RegularPolygon<P>(
-        UNATTACHED_ID,
-        initial.spec,
-        initial.geometry,
-        {
-          direction: initial.direction,
-          colour: initial.colour,
-          leaveTrail: initial.leaveTrail,
-        },
-      );
+      const seed = animSeed();
       const o1 = readOperand(prog, i + 1, seed, "m");
       const o2 = readOperand(prog, o1.end + 1, seed, "m");
-      const mixed = mixChunks(splitChunks(o1.text), splitChunks(o2.text));
+      const mixed = mixChunks(mixChunkList(o1.text), mixChunkList(o2.text));
       const content = mixed.split("");
+      // The steps come from the operands already read above (a [block] is
+      // not re-expanded a second time).
+      const mixSteps = anim
+        ? expandForAnimation("m", 0, i + 1, (j) =>
+            j === i + 1 ? o1 : j === o1.end + 1 ? o2 : readOperand(prog, j, animSeed(), "m"),
+          )
+        : [];
       spliced += content.length;
       if (spliced > MAX_EXPANSION) {
         throw new TileDriveError("expansion limit exceeded");
       }
-      // Drop the two operand tokens and splice the mixed program in
-      // right after the 'm' (which stays in place and is skipped).
+      // The mixed program replaces the "m" and all of its operand tokens
+      // (which the loop then runs).
+      if (anim) captureAnim(i, o2.end - i + 1, content, mixSteps);
       prog.splice(i + 1, o2.end - i, ...content);
+      offset += content.length + 1 - (o2.end - i + 1);
       continue;
     }
 
@@ -615,6 +834,7 @@ export function execute<P>(
         throw new TileDriveError("expansion limit exceeded");
       }
       prog.splice(i + 1, o2.end - i, ...content);
+      offset += content.length + 1 - (o2.end - i + 1);
       continue;
     }
 
@@ -638,6 +858,7 @@ export function execute<P>(
         throw new TileDriveError("expansion limit exceeded");
       }
       prog.splice(i + 1, o.end - i, ...content);
+      offset += content.length + 1 - (o.end - i + 1);
       continue;
     }
 
@@ -662,6 +883,7 @@ export function execute<P>(
         throw new TileDriveError("expansion limit exceeded");
       }
       prog.splice(i + 1, o.end - i, ...content);
+      offset += content.length + 1 - (o.end - i + 1);
       continue;
     }
 
@@ -743,11 +965,13 @@ export function execute<P>(
           const end = findBlockEnd(prog, j);
           return { chars: prog.slice(j + 1, end), end };
         }
-        if (t !== undefined && t >= "A" && t <= "Z") {
-          return { chars: bank[t.charCodeAt(0) - 65].split(""), end: j };
+        // A bank operand: a letter in either case or a digit (see bankSlot).
+        const slot = bankSlot(t);
+        if (slot >= 0) {
+          return { chars: bank[slot].split(""), end: j };
         }
         throw new TileDriveError(
-          "'?' must be followed by two banks (A-Z or [blocks])",
+          "'?' must be followed by two banks (letters, digits or [blocks])",
         );
       };
       const o1 = readBank(i + 1);
@@ -757,17 +981,22 @@ export function execute<P>(
       if (spliced > MAX_EXPANSION) {
         throw new TileDriveError("expansion limit exceeded");
       }
+      // The chosen bank replaces the "?" and ALL of its operand tokens. (The
+      // second bank is one token wide or a [block]; consuming it whole keeps
+      // a mixed-width pair from leaving a stray bank to run.)
       prog.splice(i + 1, o2.end - i, ...chosen);
+      offset += chosen.length + 1 - (o2.end - i + 1);
       continue;
     }
 
     if (ch === "x") {
       flushRotate();
-      const letter = prog[++i];
-      if (letter === undefined || letter < "A" || letter > "Z") {
-        throw new TileDriveError("'x' must be followed by a bank letter A-Z");
+      const slot = bankSlot(prog[i + 1]);
+      if (slot < 0) {
+        throw new TileDriveError("'x' must be followed by a bank (a letter or a digit)");
       }
-      bank[letter.charCodeAt(0) - 65] = history;
+      i++;
+      bank[slot] = history;
       for (const poly of set.list()) {
         updates.push({ kind: "remove", polygon: poly });
         set.remove(poly.id);
@@ -862,7 +1091,11 @@ export function execute<P>(
 
   flushRotate();
 
-  return { current: cur, updates, history };
+  if (!anim) return { current: cur, updates, history };
+  // Every descriptor's `program` is the original script; `at`/`text` locate
+  // the expansion within it (normalised: "," and "." became "<", ">").
+  for (const a of anim) a.program = script;
+  return { current: cur, updates, history, animations: anim };
 }
 
 /**

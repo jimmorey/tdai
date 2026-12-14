@@ -43,12 +43,17 @@ export {
   toSVG,
   TileDriveError,
   SIDES_BY_INSTRUCTION,
+  splitChunks,
+  mixChunkList,
+  expandForAnimation,
   bank,
   resetBank,
 } from "./tileDrive.js";
 export type {
   Update,
   TileResult,
+  AnimStep,
+  AnimExpansion,
   Canvas2DLike,
   DisplayOptions,
 } from "./tileDrive.js";

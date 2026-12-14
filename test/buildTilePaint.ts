@@ -262,6 +262,7 @@ const page = (script: string) => `<!DOCTYPE html>
   .tk-col { color: #2563eb; font-weight: 700; }
   .tk-trn { color: #7c3aed; font-weight: 700; }
   .tk-brace { color: #059669; font-weight: 700; }
+  .tk-glue { color: #b45309; font-weight: 700; }
   .tk-other { color: #374151; }
   /* Clicking a token jumps the caret there; the faint box hints it is a target. */
   .tok.clickable { cursor: pointer; border-radius: 2px; }
@@ -274,6 +275,22 @@ const page = (script: string) => `<!DOCTYPE html>
 
   #bigbar { padding: 6px 14px; border-top: 1px solid #e5e7eb; font-size: 12px; color: var(--muted); }
   #readout { font-family: ui-monospace, monospace; }
+  /* Animation speed: a slider pinned to the bottom of the code panel. It
+     sets how long each animated chunk of a "+" / "m" command takes. */
+  #animbar {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 6px 14px; border-top: 1px solid #e5e7eb; background: #fff;
+    font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); user-select: none;
+  }
+  #animbar label { white-space: nowrap; }
+  #anim-speed { flex: 1; min-width: 60px; accent-color: var(--accent); cursor: pointer; }
+  #anim-val {
+    font-family: ui-monospace, monospace; letter-spacing: 0; text-transform: none;
+    color: #374151; min-width: 64px; text-align: right;
+  }
+  /* The chunk just added by an animation step, flashing in the code. */
+  .tok.anim-fresh { background: #fde68a; border-radius: 3px; }
   /* Expert panel: the bottom third of the right side. Hidden until the
      expert button is toggled on. Its own textarea takes the full tileDrive
      language; Run replaces the executed instructions with the run's
@@ -324,6 +341,11 @@ const page = (script: string) => `<!DOCTYPE html>
     <button id="expert-toggle" type="button" title="show the expert input">expert</button>
   </div>
   <div id="codewrap"><div id="code"></div></div>
+  <div id="animbar">
+    <label for="anim-speed">anim speed</label>
+    <input id="anim-speed" type="range" min="0" max="100" value="40" aria-label="Animation speed">
+    <span id="anim-val">96 ms</span>
+  </div>
   <div id="bigbar">
     <span id="readout"></span>
   </div>
@@ -358,7 +380,7 @@ export const PAGE_CONSTANTS = `  const DIGITS = "0123456789";
   // '"' and "'" are the two colour steps; they must be editable tokens too.
   // Built with fromCharCode so the quotes need no escaping in this template.
   const STEPS = String.fromCharCode(34, 39);
-  const SINGLE = new Set([...DIGITS, ...COLOUR_CHARS, ...TURNS, ...STEPS, "t", "{", "}"]);
+  const SINGLE = new Set([...DIGITS, ...COLOUR_CHARS, ...TURNS, ...STEPS, "t", "{", "}", ":"]);
 `;
 
 export function pageScript(): string {
@@ -510,11 +532,12 @@ const pageBodyRest = `
   }
 
   // The simple-language tokens the editor understands and shows (the code
-  // panel only renders these). A bank's stored program is copied into the
-  // editor as these plain instructions — never as x/v.
+  // panel only renders these, and an inlined operator result becomes these).
+  // This includes the inert ":" glue, so a stored bank keeps its chunk joins.
   function simpleTokens(chars) {
     return [...chars].filter((c) => SINGLE.has(c));
   }
+
 
   // "xL" button: store the program that is currently on the canvas into
   // bank L, then clear the editor. This is exactly what "xL" does (copy the
@@ -534,9 +557,9 @@ const pageBodyRest = `
   // instructions, so the canvas shows the result and the code panel lists
   // exactly those instructions (and no "v").
   function runBank(L) {
-    const chars = expandBankOperator("v" + L);
-    if (!chars || !chars.length) { syncBanks(); return; }
-    insertTokens(chars);
+    const res = expandBankOperator("v" + L);
+    if (!res || !res.chars || !res.chars.length) { syncBanks(); return; }
+    insertTokens(res.chars, res.steps);
     scrollCaretIntoView();
     syncBanks();
   }
@@ -631,8 +654,20 @@ const pageBodyRest = `
       }
       const geom = makeGeometry();
       const set = new T.PolygonSet(geom);
-      const r = T.execute(seedCurrent(geom), opText, set);
-      return simpleTokens(r.history);
+      const r = T.execute(seedCurrent(geom), opText, set, { animate: true });
+      // The code the operator contributes to the editor: every character
+      // of the executed program that the editor shows, ":" glue included
+      // (it is kept so a later x/m sees it).
+      const chars = simpleTokens(r.history);
+      // The animation steps for a "+"/"m" command: our expansion concatenates
+      // every step (they are chunks of exactly the inlined program). For any
+      // other operator the steps are ignored.
+      let steps = null;
+      if ((opText[0] === "+" || opText[0] === "m") && r.animations && r.animations.length) {
+        steps = [];
+        for (const a of r.animations) for (const st of a.steps) steps.push(st.text);
+      }
+      return { chars, steps, history: r.history };
     } catch (e) {
       return null;
     } finally {
@@ -641,13 +676,13 @@ const pageBodyRest = `
   }
 
   // Run a completed bank command. x copies; everything else inlines its
-  // expanded result as plain instructions.
+  // expanded result as plain instructions (animating + and m chunk by chunk).
   function runBankCommand(cmd, operand) {
     if (cmd === "x") { copyToBank(operand); return; }
     if (cmd === "v") { runBank(operand); return; }
-    const chars = expandBankOperator(cmd + operand);
-    if (!chars || !chars.length) { syncBanks(); return; }
-    insertTokens(chars);
+    const res = expandBankOperator(cmd + operand);
+    if (!res || !res.chars || !res.chars.length) { syncBanks(); return; }
+    insertTokens(res.chars, res.steps);
     scrollCaretIntoView();
     syncBanks();
   }
@@ -796,6 +831,9 @@ const pageBodyRest = `
         if (left) cur.left(); else cur.right();
         continue;
       }
+      // ":" is chunk glue for a later "m": inert when drawn (like whitespace),
+      // but kept in the code so it survives into a bank.
+      if (ch === ":") continue;
       if (ch === "t") { cur.leaveTrail = !cur.leaveTrail; continue; }
       const ci = COLOUR[ch];
       if (ci !== undefined) {
@@ -832,7 +870,7 @@ const pageBodyRest = `
     codeEl.innerHTML = "";
     statusEl.classList.remove("error");
     try {
-      model = interpret(tokens.join(""));
+      model = interpret(visibleTokens().join(""));
     } catch (err) {
       model.error = err;
     }
@@ -1203,10 +1241,121 @@ const pageBodyRest = `
   // ---- Code panel --------------------------------------------------
   function tokenClass(ch) {
     if (ch === "{" || ch === "}") return "tk-brace";
+    if (ch === ":") return "tk-glue";
     if (SIDES[ch] !== undefined) return "tk-dig";
     if (COLOUR[ch] !== undefined) return "tk-col";
     if (TURNS.indexOf(ch) >= 0) return "tk-trn";
     return "tk-other";
+  }
+
+  // ---- Animation: reveal "+" and "m" expansions chunk by chunk ---------
+  // A bank command (+ or m) is expanded to plain tokens and inserted in one
+  // go, so the code panel would normally jump by the whole program. Instead
+  // the tokens are put in the stream right away, but for the duration of
+  // the animation the panel shows only the chunks revealed so far and the
+  // canvas is re-interpreted to match, one chunk per step. The step list
+  // comes from the library's execute({ animate: true }) descriptor, which
+  // chunks a bank's program the same way the language does (a chunk is one
+  // polygon plus the colour / turn / trail instructions that follow it).
+  //
+  //   anim = { start, end, steps: [string], shown }
+  // where [start, start + sum(steps[0..shown) lengths)) is the part of the
+  // real token stream currently visible and end is where the expansion
+  // stops. Space (or any other key) finishes the animation immediately; the
+  // speed slider under the code panel sets the per-step delay.
+  const animSpeed = document.getElementById("anim-speed");
+  const animVal = document.getElementById("anim-val");
+  let anim = null;
+  let animTimer = null;
+
+  // The slider's 0..100 maps to milliseconds logarithmically: 2000 ms at 0,
+  // 1 ms at 100, so both slow and very fast settings are reachable.
+  function animStepMs() {
+    const v = animSpeed ? Number(animSpeed.value) : 55;
+    const ms = Math.round(2000 * Math.pow(0.0005, v / 100));
+    return Math.max(1, ms);
+  }
+
+  function updateAnimLabel() {
+    if (!animVal) return;
+    const ms = animStepMs();
+    animVal.textContent = ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms + " ms";
+  }
+
+  // Total characters the revealed steps contribute to the expansion,
+  // kept running on the animation so each frame costs one addition.
+  function animShownChars() {
+    return anim.shownChars;
+  }
+
+  // The token stream the code panel and the canvas use right now: the real
+  // tokens, cut back to the revealed part while an animation is running.
+  function visibleTokens() {
+    if (!anim) return tokens;
+    const keep = anim.start + animShownChars();
+    return keep >= anim.end ? tokens : tokens.slice(0, keep);
+  }
+
+  // True for a token inside the chunk revealed by the latest animation step
+  // (the last steps[shown - 1] characters of the visible expansion).
+  function freshToken(index) {
+    if (!anim || anim.shown === 0) return false;
+    const keep = anim.start + animShownChars();
+    const chunk = anim.steps[anim.shown - 1].length;
+    return index < keep && index >= keep - chunk;
+  }
+
+  if (animSpeed) {
+    animSpeed.addEventListener("input", () => {
+      updateAnimLabel();
+      // Reschedule at the new speed if a step is pending.
+      if (anim && !animTimer) animStep();
+    });
+    updateAnimLabel();
+  }
+
+  // Begin animating the tokens inserted at [start, end), stepping through
+  // steps (one chunk per step). Returns true if an animation started.
+  function startAnim(start, end, steps) {
+    clearTimeout(animTimer);
+    animTimer = null;
+    if (!steps || !steps.length || steps.length < 2) {
+      anim = null;
+      return false;
+    }
+    anim = { start, end, steps, shown: 0, shownChars: 0 };
+    animStep(); // reveal the first chunk right away
+    return true;
+  }
+
+  // Reveal the next chunk, then schedule the one after; finish at the end.
+  function animStep() {
+    if (!anim) return;
+    if (anim.shown < anim.steps.length) {
+      anim.shown++;
+      anim.shownChars += anim.steps[anim.shown - 1].length;
+      animTimer = setTimeout(animStep, animStepMs());
+      refresh();
+    } else {
+      finishAnim();
+    }
+  }
+
+  // Jump to the end (Space) or settle after the last step.
+  function finishAnim() {
+    clearTimeout(animTimer);
+    animTimer = null;
+    if (!anim) return;
+    anim = null;
+    refresh();
+    scrollCaretIntoView();
+  }
+
+  // Drop a running animation without re-rendering (the caller refreshes).
+  function cancelAnim() {
+    clearTimeout(animTimer);
+    animTimer = null;
+    anim = null;
   }
 
   // Lay the token stream out as indented, wrapped lines. Each "{" ends
@@ -1217,8 +1366,9 @@ const pageBodyRest = `
     const lines = [];
     let cur = { indent: 0, items: [] };
     const push = () => { lines.push(cur); };
-    for (let i = 0; i < tokens.length; i++) {
-      const ch = tokens[i];
+    const vis = visibleTokens();
+    for (let i = 0; i < vis.length; i++) {
+      const ch = vis[i];
       if (ch === "{") {
         cur.items.push({ ch, index: i });
         push();
@@ -1257,7 +1407,7 @@ const pageBodyRest = `
       for (const it of ln.items) {
         if (it.index === cursor) { div.appendChild(makeCaret()); caretPlaced = true; }
         const span = document.createElement("span");
-        span.className = "tok clickable " + tokenClass(it.ch);
+        span.className = "tok clickable " + tokenClass(it.ch) + (freshToken(it.index) ? " anim-fresh" : "");
         span.textContent = it.ch;
         // Clicking a token moves the caret to just after it (the same
         // position a tile click lands on), so the highlight follows. Flag it
@@ -1454,15 +1604,14 @@ const pageBodyRest = `
   function runExpert() {
     expertError.hidden = true;
     expertError.textContent = "";
-    let history;
+    let result;
     // Lower-case bank labels in operand slots become upper-case (vg -> vG).
     const script = normalizeExpertBanks(expertScript.value);
     expertScript.value = script;
     try {
       const geom = makeGeometry();
       const set = new T.PolygonSet(geom);
-      const r = T.execute(seedCurrent(geom), script, set);
-      history = r.history;
+      result = T.execute(seedCurrent(geom), script, set, { animate: true });
     } catch (err) {
       expertError.textContent = "ERROR: " + (err && err.message ? err.message : String(err));
       expertError.hidden = false;
@@ -1471,11 +1620,52 @@ const pageBodyRest = `
     // The history is the instructions that actually ran, as single
     // characters, so it is exactly what the page's code panel shows and the
     // canvas re-renders to the same result.
+    cancelAnim();
+    const history = result.history;
     tokens = simpleTokens(history);
     cursor = tokens.length;
     pendingBranch = null;
+    // Animate the first "+" / "m" expansion of the run and replay its
+    // chunks; later expansions just appear with it. The descriptor's at
+    // field indexes the script as written, but the run can skip characters
+    // (a cancelled rotation pair), so map from the history text, whose
+    // characters are exactly the tokens shown.
+    const anims = result.animations || [];
+    const a = anims.length ? anims[0] : null;
+    if (a && a.steps.length > 1) {
+      // Locate the expansion in the history by its written text: the
+      // descriptor's at field indexes the script as written, not the tokens
+      // shown (a cancelled rotation pair or a dropped "0" count shifts it).
+      const at = locateHistory(history, a.program, a.at);
+      const start = at < 0 ? -1 : tokenIndexForChar(history, at);
+      const end = start + a.steps.reduce((n, st) => n + st.text.length, 0);
+      if (start >= 0 && !(end > tokens.length) && startAnim(start, end, a.steps.map((st) => st.text))) {
+        scrollCaretIntoView();
+        return;
+      }
+    }
     refresh();
     scrollCaretIntoView();
+  }
+
+  // The history character index where an instruction's written text begins:
+  // the splice point may be taken from the descriptor when nothing before it
+  // was dropped, and locateHistory checks exactly that.
+  function locateHistory(history, script, at) {
+    const ranPrefix = history.slice(0, at);
+    const writtenPrefix = script.slice(0, at);
+    if (ranPrefix === writtenPrefix) return at;
+    return -1;
+  }
+
+  // Index into simpleTokens(history) of the token that starts at character
+  // pos of history (characters the editor drops are skipped).
+  function tokenIndexForChar(history, pos) {
+    let n = 0;
+    for (let i = 0; i < history.length && i < pos; i++) {
+      if (SINGLE.has(history[i])) n++;
+    }
+    return n;
   }
 
   expertToggle.addEventListener("click", () => toggleExpert());
@@ -1510,12 +1700,18 @@ const pageBodyRest = `
   }
 
   // Paste or drop several tokens: they land after the caret, so no pending
-  // pair can span them.
-  function insertTokens(chars) {
+  // pair can span them. steps, when given, animates them in chunk by
+  // chunk instead of showing them all at once (see startAnim).
+  function insertTokens(chars, steps) {
     pendingBranch = null;
+    // A new insertion supersedes a running one: settle it first so its
+    // timer cannot fire over the new tokens.
+    if (anim) finishAnim();
     if (!chars.length) return;
+    const start = cursor;
     insertSiblings(chars);
-    refresh();
+    const end = cursor;
+    if (!steps || !startAnim(start, end, steps)) refresh();
   }
 
   function moveCaretTo(pos) {
@@ -2001,6 +2197,15 @@ const pageBodyRest = `
     return svgWrap('<text x="14" y="18.6" font-size="17" font-weight="800" text-anchor="middle" ' +
       'fill="#059669">' + esc(ch) + "</text>");
   }
+  // The chunk-glue button: two polygons joined by a colon, with the ":" key
+  // caption below — the icon mirrors what the token does in a mix.
+  function glueIcon() {
+    return svgWrap('<rect x="3.5" y="3.5" width="8" height="8" rx="1.5" fill="none" stroke="#b45309" ' +
+      'stroke-width="1.4"/><rect x="16.5" y="3.5" width="8" height="8" rx="1.5" fill="none" ' +
+      'stroke="#b45309" stroke-width="1.4"/><text x="14" y="10.6" font-size="9" font-weight="800" ' +
+      'text-anchor="middle" fill="#b45309">:</text>' +
+      '<text x="14" y="22" font-size="12" font-weight="800" text-anchor="middle" fill="#b45309">:</text>');
+  }
   // The clear button: a dark "c" with the rest of the word in grey, like the
   // old bottom-bar button, sized to sit among the square toolbar icons.
   function clearIcon() {
@@ -2096,6 +2301,7 @@ const pageBodyRest = `
     l.className = "tb-label";
     l.textContent = label;
     g.appendChild(l);
+    // Rows hold up to five buttons in order.
     for (let i = 0; i < specs.length; i += 5) {
       const row = document.createElement("div");
       row.className = "tb-row";
@@ -2413,6 +2619,8 @@ const pageBodyRest = `
       { key: "'", title: "step the colour back through the rainbow — key " + JSON.stringify("'"),
         icon: stepIcon(SQ, true) },
       { key: "{", title: "insert { } around the caret — key " + JSON.stringify("{"), icon: braceIcon("{") },
+      { key: ":", title: "glue chunks: joins the polygon before it to the one after it when a bank is mixed with m — key " + JSON.stringify(":"),
+        icon: glueIcon() },
     ];
     // Clear and backspace share a dedicated second row: both edit what is
     // already in the code rather than inserting a new instruction.
@@ -2697,6 +2905,16 @@ const pageBodyRest = `
     if (e.isComposing) return;
     const k = e.key;
     keystroke = true;   // the focusout below must not read this as a blur
+    // Space jumps to the end of a running animation (and is otherwise inert,
+    // since the language ignores whitespace).
+    if (k === " ") {
+      e.preventDefault();
+      if (anim) finishAnim();
+      return;
+    }
+    // Any other key interrupts a running animation so editing is never raced
+    // by the timer; the script is left fully expanded.
+    if (anim) finishAnim();
     // A pending x/v prompt owns the keyboard until a letter is chosen or the
     // user cancels it.
     if (pendingBank) {
@@ -2935,6 +3153,16 @@ const pageBodyRest = `
     runBank: (L) => runBank(L),
     // Pending x/v prompt state.
     get pendingBank() { return pendingBank ? pendingBank.cmd + pendingBank.parts.join("") : null; },
+    // Animation hooks for the DOM tests: whether a +/m expansion is being
+    // revealed, how many of its chunks are shown, and the visible program.
+    get animating() { return !!anim; },
+    get animShown() { return anim ? anim.shown : 0; },
+    get animTotal() { return anim ? anim.steps.length : 0; },
+    get visibleCode() { return visibleTokens().join(""); },
+    // The per-step delay (ms) the speed slider currently selects.
+    get animStepMs() { return animStepMs(); },
+    // Step the animation immediately, as the pending timer would.
+    animTick: () => { if (anim) { clearTimeout(animTimer); animTimer = null; animStep(); } },
     // The first-tile preview for a side count and a pointer height: where
     // its centre is, and whether one of its vertices is on the axis.
     previewCentre: (n, worldY) => {
