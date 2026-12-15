@@ -876,12 +876,41 @@ const pageBodyRest = `
     return { set, current: cur, srcOf, tokenStates, error: null, geometry, initial };
   }
 
+  // The program to draw for the frame on screen. While an animation is
+  // revealing a mix chunk by chunk, the visible prefix can end inside a
+  // branch ("6i4p{" or "6i4p{6i4a"): its closing "}" rides on a later chunk.
+  // Close the open "{"s for the render only, so a partial frame draws the
+  // shapes revealed so far. The code panel still shows the real, unclosed
+  // prefix (it reads visibleTokens()), and at rest the program is read as
+  // written, so a genuinely unbalanced "{" still reports its error.
+  function drawnScript() {
+    // The test hook (globalThis.TilePaint.drawText) wins: it names the text
+    // to draw, so a test can ask for any program's frame at rest.
+    const forced = globalThis.TilePaint?.drawText;
+    if (typeof forced === "string") return forced;
+    return closeOpenBranches(visibleTokens().join(""), !!anim);
+  }
+
+  // Close the "{"s still open in "text", but only while an animation is
+  // revealing it: at rest the program is read as written, so a genuine
+  // mistake still errors. A visible stray "}" (depth below zero) is left
+  // alone for the same reason — interpret() reports it.
+  function closeOpenBranches(text, animating) {
+    if (!animating) return text;
+    let depth = 0;
+    for (const ch of text) {
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+    }
+    return depth > 0 ? text + "}".repeat(depth) : text;
+  }
+
   // ---- Re-execute + redraw -----------------------------------------
   function refresh() {
     codeEl.innerHTML = "";
     statusEl.classList.remove("error");
     try {
-      model = interpret(visibleTokens().join(""));
+      model = interpret(drawnScript());
     } catch (err) {
       model.error = err;
     }
@@ -3169,6 +3198,15 @@ const pageBodyRest = `
     get animShown() { return anim ? anim.shown : 0; },
     get animTotal() { return anim ? anim.steps.length : 0; },
     get visibleCode() { return visibleTokens().join(""); },
+    // A test hook for the frame the page draws for an arbitrary program:
+    // while set, refresh() reads it instead of the editor's tokens. It lets a
+    // test see exactly what one text draws at rest (no repair, no animation);
+    // the browser never sets it.
+    drawText: null,
+    // The partial-frame repair on its own (see closeOpenBranches), so the
+    // tests can pin the "animating" guard exactly instead of only via the
+    // editor's key path. The page never calls it with a false flag at rest.
+    closeOpenBranches,
     // The per-step delay (ms) the speed slider currently selects.
     get animStepMs() { return animStepMs(); },
     // Step the animation immediately, as the pending timer would.
@@ -3213,5 +3251,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   }
   if (html.includes('"restore the saved polygon')) throw new Error("TilePaint.html still has the } button");
   writeFileSync(outPath, html, "utf8");
+  // The only test-only surface in the page is drawText; keep it inert and
+  // visible, so it cannot silently grow into a live control.
+  if (!html.includes("drawText: null")) throw new Error("the drawText test hook left the page");
   console.log(`wrote ${outPath.pathname} (${html.length} bytes, self-contained)`);
 }

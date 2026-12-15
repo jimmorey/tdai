@@ -2328,7 +2328,9 @@ function expandForAnimation(cmd, start, end, readOperand) {
     // "m": one step per compartment of the mix plan (see mixPlan): a
     // secondary chunk before each primary chunk, and a step of its own for
     // each brace and branch that forks the mix. Colons group a program's
-    // polygons together for the mix (see mixChunkList).
+    // polygons together for the mix (see mixChunkList). A branch's closing
+    // "}" rides on its last chunk, so a step before it ends inside an open
+    // branch; whatever draws a partial mix closes those for the frame.
     const op2 = readOperand(op1.end + 1);
     if (op1.text === "" && op2.text === "")
         return [{ text: "", from: "" }];

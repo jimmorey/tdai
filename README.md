@@ -339,7 +339,11 @@ the program the instruction contributes into animation steps:
   (one chunk), `mDC` is 20 steps: ten D chunks and ten C chunks.
   Branches animate the same way: the `:{` of a fork and the `}` that
   closes it are steps of their own, so `5p:{6b7o}8i` against `4:4` reveals
-  `4:4`, `5p:{`, `4:4`, `6b`, `4:4`, `7o`, `}`, `4:4`, `8i`.
+  `4:4`, `5p:{`, `4:4`, `6b`, `4:4`, `7o`, `}`, `4:4`, `8i`. A branch's
+  closing `}` rides on its last chunk, so the steps before it end inside an
+  open branch; a player drawing a partial mix draws it with those branches
+  closed (TilePaint does), so the figure grows step by step instead of
+  appearing only at the end.
 
 Nothing about the executed result changes.
 
@@ -466,7 +470,13 @@ the bank per step for `+5A` (so `+5A` always has five steps, however many
 polygons `A` holds), and one chunk from B then one from A, alternating
 from B and ending on A, for `mAB` (a `:` joins the polygons around it into
 a single chunk, and a `:{` forks the mix at that branch) — with each new
-step drawn on the canvas as it appears. Press **Space** to jump straight to the end of a running animation
+step drawn on the canvas as it appears. A branch revealed so far is closed
+for the drawing only (its `}` comes with a later step), so a mix that forks
+grows frame by frame instead of showing only at the end; a frame that is
+already balanced (the first, the plain `6i`, is the only one in a mix that
+forks) is drawn exactly as written, and the code panel still shows exactly
+the steps revealed.
+Press **Space** to jump straight to the end of a running animation
 (any other key also ends it). The **speed slider** at the bottom of the
 "code — executed instructions" panel sets how long each step lasts (2 s down
 to 1 ms) and takes effect immediately, even mid-animation. The same animation

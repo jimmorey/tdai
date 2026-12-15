@@ -2043,6 +2043,159 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     assert.equal(code(p), "4:45p:{4:46b4:47o}4:48i", "the whole mix, branch balanced");
   });
 
+  // A fresh page's tiles for exactly this text, drawn once with no animation
+  // (the page's "drawText" test hook, which the browser never sets). Typing
+  // the text cannot serve: the "{" key always inserts a matched "{}" with the
+  // caret between, so this is the only way to ask for one exact program.
+  function restShapes(text: string) {
+    const q = mountPage();
+    const g = globalThis as any;
+    g.TilePaint.drawText = text;
+    try {
+      q.refresh();
+      assert.equal(q.error(), null, "the frame drew for: " + text);
+      return q.tiles().map((t) => `${t.n}:${t.colour}`);
+    } finally {
+      g.TilePaint.drawText = null;
+    }
+  }
+
+  it("a mix that ends inside a branch draws each frame, not just the last", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "4p{4a4a4a4a4a}";
+    g.TDAI.bank[1] = "6i";
+    p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
+    // 6i, 4p{, 6i, 4a, 6i, 4a, 6i, 4a, 6i, 4a, 6i, 4a}: the closing "}"
+    // rides on the last chunk, so every frame from the second on is an open
+    // branch (the first, "6i", is balanced).
+    assert.equal(g.TilePaint.animTotal, 12);
+
+    // Every chunk stores exactly one shape: the "6i" draws a line (n = 2,
+    // left behind like the seed), and each "4p" / "4a" adds a 4-gon or a
+    // copy of it. So the frame text and the tile count grow together, one
+    // per revealed chunk — one table, so they cannot drift apart.
+    const steps: { text: string; count: number }[] = [
+      { text: "6i", count: 1 },
+      { text: "6i4p{", count: 2 }, { text: "6i4p{6i", count: 3 },
+      { text: "6i4p{6i4a", count: 4 }, { text: "6i4p{6i4a6i", count: 5 },
+      { text: "6i4p{6i4a6i4a", count: 6 }, { text: "6i4p{6i4a6i4a6i", count: 7 },
+      { text: "6i4p{6i4a6i4a6i4a", count: 8 },
+      { text: "6i4p{6i4a6i4a6i4a6i", count: 9 },
+      { text: "6i4p{6i4a6i4a6i4a6i4a", count: 10 },
+      { text: "6i4p{6i4a6i4a6i4a6i4a6i", count: 11 },
+      { text: "6i4p{6i4a6i4a6i4a6i4a6i4a}", count: 12 },
+    ];
+
+    // Pass one: every frame on the mix page, checked plain.
+    const frames: string[][] = [];
+    const seen: string[] = [];
+    for (let frame = 0; frame < 12; frame++) {
+      const shown = g.TilePaint.visibleCode;
+      seen.push(shown);
+      assert.equal(shown, steps[frame].text, "the revealed text of frame " + frame);
+      assert.equal(p.error(), null, "frame draws: " + shown);
+      const tiles = p.tiles();
+      assert.equal(tiles.length, steps[frame].count, "revealed shapes at: " + shown);
+      frames.push(tiles.map((t) => `${t.n}:${t.colour}`));
+      g.TilePaint.animTick();
+    }
+    assert.equal(g.TilePaint.animating, false, "every step was checked");
+    assert.equal(code(p), "6i4p{6i4a6i4a6i4a6i4a6i4a}", "the whole mix, branch balanced");
+    assert.equal(p.tiles().length, 12, "twelve chunks, twelve shapes");
+
+    // Pass two: each frame must equal the plain draw of its own text with the
+    // open "{"s closed, on a page that never animates (so the repair is not
+    // what it runs). This pins the frame-to-text contract; the repair's
+    // animating guard itself is pinned by the negative control below.
+    // Mounting a page switches the shared globals, so this comes after pass
+    // one.
+    for (let frame = 0; frame < 12; frame++) {
+      const shown = seen[frame];
+      assert.deepEqual(frames[frame], restShapes(g.TilePaint.closeOpenBranches(shown, true)),
+        "shapes of the closed prefix: " + shown);
+    }
+  });
+
+  it("a mix ending inside a branch nested and glued draws its frames", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p:{6b:{7o8l}}9p";
+    g.TDAI.bank[1] = "4:4";
+    p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
+    const full = "4:45p:{4:46b:{4:47o4:48l}}4:49p";
+
+    // Pass one: the mix's own frames, one plan chunk at a time; each must
+    // draw and be a prefix of the whole mix.
+    const done: string[][] = [];
+    const seen: string[] = [];
+    let openFrames = 0;
+    let frames = 0;
+    for (; frames < 30 && g.TilePaint.animating; frames++) {
+      const shown = g.TilePaint.visibleCode;
+      assert.equal(p.error(), null, "frame draws: " + shown);
+      assert.equal(shown, full.slice(0, shown.length), "each frame is a prefix of the mix");
+      if (shown.includes("{") && !shown.endsWith("}")) openFrames++;
+      seen.push(shown);
+      done.push(p.tiles().map((t) => `${t.n}:${t.colour}`));
+      g.TilePaint.animTick();
+    }
+    assert.equal(g.TilePaint.animating, false, "every step ran");
+    assert.equal(frames, 12, "twelve frames");
+    assert.equal(openFrames, 9, "nine frames ended inside an open branch");
+    assert.equal(code(p), full, "the whole mix, branch balanced");
+
+    // Pass two: each frame is what its text draws at rest with the open
+    // braces closed, on an independent page.
+    for (let frame = 0; frame < seen.length; frame++) {
+      const shown = seen[frame];
+      assert.deepEqual(done[frame], restShapes(g.TilePaint.closeOpenBranches(shown, true)),
+        "shapes of the closed prefix: " + shown);
+    }
+  });
+
+  it("an unbalanced program outside an animation still reports an error", () => {
+    // Type a branch and drop its closing "}": the repair is guarded by
+    // `anim`, so at rest an open branch must still report its error. Only the
+    // valid part before it is drawn.
+    const p = mountPage();
+    p.key("4");
+    p.key("p");
+    const before = p.tiles().length;
+    p.key("{", "BracketLeft");   // a matched "{}", the caret between them
+    p.key("3", "Digit3");        // fill it, so it is no longer pending
+    p.key("ArrowRight");         // the caret is now past "{3": ...
+    p.key("Backspace");          // ... so one backspace takes the "}"
+    assert.equal(code(p), "4p{3", "an open branch is left as typed");
+    const err = p.error() as Error | null;
+    assert.ok(err, "the open { is an error when nothing is animating");
+    assert.match(String(err!.message), /unmatched '\{'/);
+    assert.equal(p.tiles().length, before + 1, "only the valid \"4p\" part is drawn");
+
+    // The repair itself, exactly: it closes open branches only while an
+    // animation reveals the text, and never at rest. Without this the test
+    // above cannot tell "guarded by anim" from "always repaired".
+    const g = globalThis as any;
+    assert.equal(g.TilePaint.closeOpenBranches("4p{3", false), "4p{3",
+      "at rest an open branch is left as typed");
+    assert.equal(g.TilePaint.closeOpenBranches("4p{3", true), "4p{3}",
+      "while animating it is closed for the frame");
+    assert.equal(g.TilePaint.closeOpenBranches("4p{3{4", true), "4p{3{4}}",
+      "nested open branches are each closed");
+    assert.equal(g.TilePaint.closeOpenBranches("4p{3}", true), "4p{3}",
+      "a balanced text is untouched");
+    assert.equal(g.TilePaint.closeOpenBranches("4p}", true), "4p}",
+      "a visible stray } is left for interpret to report");
+
+    // "}" with no "{": the same, from the other side.
+    const q = mountPage();
+    q.key("}", "BracketRight");
+    const stray = q.error() as Error | null;
+    assert.ok(stray, "the stray } is an error when nothing is animating");
+    assert.match(String(stray!.message), /unmatched '\}'/);
+    assert.equal(q.tiles().length, 0, "the canvas keeps only the seed");
+  });
+
   it("mDC with a one-chunk C has 20 steps in the page", () => {
     const p = mountPage();
     const g = globalThis as any;
@@ -2056,7 +2209,7 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     // Every step adds one chunk; the last one finishes the mix with no error.
     for (let k = 0; k < 25 && g.TilePaint.animating; k++) g.TilePaint.animTick();
     assert.equal(g.TilePaint.animating, false);
-    assert.equal(g.TilePaint.error, null, "the mixed program runs cleanly");
+    assert.equal(p.error(), null, "the mixed program runs cleanly");
     // The page keeps the inert ":" glue in the code (it is an editor
     // instruction), so the mix is spelled out in full.
     assert.equal(
@@ -2159,7 +2312,7 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     g.TDAI.bank[0] = "5p5p5p";
     p.expertScript.value = "<>mAA";
     p.expertRun.dispatchEvent({ type: "click" });
-    assert.equal(g.TilePaint.error, null, "the run succeeds");
+    assert.equal(p.error(), null, "the run succeeds");
     assert.equal(g.TilePaint.visibleCode, "5p5p5p5p5p5p", "the full mix is in the code");
   });
 });
