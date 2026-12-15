@@ -383,6 +383,39 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.equal(titles.length, 10 + 2 + 10 + 7);
   });
 
+  it("the toolbar docks above the anim-speed bar with every group stacked and vertical titles on the left", () => {
+    // Markup: the toolbar left the stage; it sits in the right column,
+    // directly before #animbar (between the code and the speed bar).
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    // Anchor every slice on a real element so a renamed or missing element
+    // fails loudly here rather than making the comparisons below vacuous.
+    const at = (marker: string) => {
+      const i = html.indexOf(marker);
+      assert.ok(i >= 0, "the page has " + marker);
+      return i;
+    };
+    const stage = html.slice(at("<body>"), at('<div id="right">'));
+    assert.ok(stage.includes('id="stage"'), "the stage slice is real");
+    assert.ok(!stage.includes('id="toolbar"'), "the toolbar no longer floats over the stage");
+    const toolbarAt = at('<div id="toolbar">');
+    assert.ok(toolbarAt > at('<div id="codewrap">'), "the toolbar follows the code");
+    assert.ok(toolbarAt < at('<div id="animbar">'), "the toolbar sits above the anim bar");
+    // CSS: a docked bar (border-top, not an absolutely-overlaid panel) whose
+    // groups run one per line, so turns sits under polygons.
+    assert.match(html, /#toolbar \{[^}]*flex-direction: column/);
+    assert.doesNotMatch(html, /#toolbar \{[^}]*position: absolute/);
+    assert.match(html, /#toolbar \{[^}]*border-top: 1px solid #e5e7eb/);
+    // Each title runs vertically down the left-hand side of its rows
+    // (spanning them, not a centred line above), left-justified.
+    assert.match(html, /\.tb-label \{[^}]*grid-column: 1[^}]*grid-row: 1 \/ span 2/);
+    assert.match(html, /\.tb-label \{[^}]*justify-self: start/);
+    assert.match(html, /\.tb-label \{[^}]*writing-mode: vertical-rl[^}]*text-align: left/);
+    // The groups keep their order in the DOM: polygons first, turns next.
+    const p = mountPage();
+    assert.deepEqual(p.toolbar.children.map((g) => g.children[0].textContent),
+      ["polygons", "turns", "colours", "commands"]);
+  });
+
   it("the turn buttons put both shortcut keys in the middle of the ring", () => {
     const p = mountPage();
     const turn = p.toolbar.children[1].children.slice(1).flatMap((r) => r.children);
@@ -412,9 +445,22 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
 
   it("buttons are square and the icon grows with the background highlight", () => {
     const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
-    assert.match(html, /\.tb \{[^}]*width: 34px; height: 34px;/);
+    assert.match(html, /\.tb \{[^}]*width: 30px; height: 30px;/);
     assert.match(html, /\.tb:hover svg \{ transform: scale\(1\.14\); \}/);
     assert.match(html, /\.tb:active svg \{ transform: scale\(1\.24\); \}/);
+  });
+
+  it("the docked toolbar is tight: smaller buttons and a hairline gap to the titles", () => {
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    // The buttons and their icons shrank from 34/28px to 30/26px.
+    assert.match(html, /\.tb \{[^}]*width: 30px; height: 30px;/);
+    assert.match(html, /\.tb svg \{[^}]*width: 26px; height: 26px;/);
+    // The rows' cells match the button size (no leftover 34px column).
+    assert.match(html, /\.tb-row \{[^}]*grid-auto-columns: 30px/);
+    // The title column and the buttons are separated by a hairline gap only.
+    assert.match(html, /\.tb-group \{[^}]*gap: 2px 2px/);
+    // The bar hugs its left edge instead of centring the groups.
+    assert.match(html, /#toolbar \{[^}]*align-items: flex-start/);
   });
 
   it("the ' and \" palette buttons and keys insert the colour steps", () => {

@@ -42,7 +42,7 @@
   }
   .bank-x:hover { background: #fee2e2; border-color: #fca5a5; }
   /* The status line is hidden, so pad the foot like the old bar did (4px +
-     a 12px line + 4px) to keep the hint and palette where they were. */
+     a 12px line + 4px) to keep the hint where it was. */
   #stage { position: relative; flex: 1; overflow: hidden; padding-bottom: 24px; }
   #canvas { position: absolute; inset: 0; display: block; background: #fdfaf1; cursor: crosshair; }
   #empty-note {
@@ -82,34 +82,44 @@
   #pending-bank .pb-dec {
     font-size: 13px; color: #9ca3af; letter-spacing: .02em;
   }
-  /* Floating instruction palette over the canvas (replaces the old help bar). */
+  /* Instruction toolbar: docked at the foot of the code panel, directly
+     above the anim-speed bar (it used to float over the canvas). The groups
+     are stacked in one column, led by the group titles. */
   #toolbar {
-    position: absolute; top: 10px; right: 12px; z-index: 6;
-    display: flex; flex-direction: column; gap: 7px;
-    align-items: center; justify-content: flex-start;
-    padding: 8px 9px 9px; border: 1px solid #e5e7eb; border-radius: 12px;
-    background: rgba(255,255,255,0.88); backdrop-filter: blur(3px);
-    box-shadow: 0 2px 12px rgba(17,24,39,0.12); user-select: none;
-    max-height: calc(100% - 28px); overflow-y: auto;
+    flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start;
+    gap: 3px; padding: 5px 14px 6px;
+    border-top: 1px solid #e5e7eb; background: #fff; user-select: none;
   }
-  .tb-group { display: flex; flex-direction: column; gap: 3px; align-items: center; }
+  /* Each group is a block of button rows with its title running vertically
+     down the left-hand side instead of a centred line above the buttons —
+     the labels no longer cost a row, keeping the docked toolbar short. The
+     label spans both row cells so it stretches beside a two-row group. */
+  .tb-group {
+    display: grid; grid-template-columns: auto auto; gap: 2px 2px;
+    align-items: start; justify-content: start; justify-items: start;
+  }
   .tb-label {
-    font-size: 8.5px; letter-spacing: .14em; text-transform: uppercase;
-    color: #9ca3af; align-self: center; padding-left: .14em;
-    text-align: center;
+    grid-column: 1; grid-row: 1 / span 2; justify-self: start;
+    writing-mode: vertical-rl; text-align: left;
+    font-size: 8.5px; line-height: 1; letter-spacing: .14em; text-transform: uppercase;
+    color: #9ca3af;
   }
-  /* Groups are at most five buttons wide and every row is centred, so a
-     short row (e.g. the two turns) sits in the middle. */
-  .tb-row { display: grid; grid-auto-flow: column; grid-auto-columns: 34px; gap: 3px; justify-content: center; }
+  /* Rows hold at most five buttons, left-aligned flush against the title;
+     a short second row (the commands' clear + backspace) starts beneath the
+     first button rather than being centred. */
+  .tb-row {
+    grid-column: 2; display: grid; grid-auto-flow: column; grid-auto-columns: 30px;
+    gap: 2px; justify-content: start;
+  }
   /* Square buttons; the icon (the "foreground") grows as the background
      highlight comes in, so hover/press read as one motion. */
   .tb {
-    width: 34px; height: 34px; padding: 0; border: 1px solid #e2e5ea; border-radius: 7px;
+    width: 30px; height: 30px; padding: 0; border: 1px solid #e2e5ea; border-radius: 6px;
     background: #fff; cursor: pointer; display: grid; place-items: center;
     transition: transform .05s, background .12s, border-color .12s;
   }
   .tb svg {
-    width: 28px; height: 28px; display: block; pointer-events: none;
+    width: 26px; height: 26px; display: block; pointer-events: none;
     transition: transform .12s ease-out;
   }
   .tb:hover { background: #f1f5f9; border-color: #cbd5e1; }
@@ -273,7 +283,6 @@
   <div id="banks"></div>
   <div id="stage">
     <canvas id="canvas"></canvas>
-    <div id="toolbar"></div>
     <div id="pending-bank" hidden></div>
     <div id="empty-note">click a tile to jump to its code · drag a tile to paint a branch · drag empty space to start</div>
     <div id="status"></div>
@@ -285,6 +294,7 @@
     <button id="expert-toggle" type="button" title="show the expert input">expert</button>
   </div>
   <div id="codewrap"><div id="code"></div></div>
+  <div id="toolbar"></div>
   <div id="animbar">
     <label for="anim-speed">anim speed</label>
     <input id="anim-speed" type="range" min="0" max="100" value="40" aria-label="Animation speed">
@@ -4989,14 +4999,13 @@ globalThis.TDAI = {
     return svgWrap('<text x="14" y="18.6" font-size="17" font-weight="800" text-anchor="middle" ' +
       'fill="#059669">' + esc(ch) + "</text>");
   }
-  // The chunk-glue button: two polygons joined by a colon, with the ":" key
-  // caption below — the icon mirrors what the token does in a mix.
+  // The chunk-glue button: two polygons joined by a colon, vertically
+  // centred in the icon box — the icon mirrors what the token does in a mix.
   function glueIcon() {
-    return svgWrap('<rect x="3.5" y="3.5" width="8" height="8" rx="1.5" fill="none" stroke="#b45309" ' +
-      'stroke-width="1.4"/><rect x="16.5" y="3.5" width="8" height="8" rx="1.5" fill="none" ' +
-      'stroke="#b45309" stroke-width="1.4"/><text x="14" y="10.6" font-size="9" font-weight="800" ' +
-      'text-anchor="middle" fill="#b45309">:</text>' +
-      '<text x="14" y="22" font-size="12" font-weight="800" text-anchor="middle" fill="#b45309">:</text>');
+    return svgWrap('<rect x="3.5" y="10" width="8" height="8" rx="1.5" fill="none" stroke="#b45309" ' +
+      'stroke-width="1.4"/><rect x="16.5" y="10" width="8" height="8" rx="1.5" fill="none" ' +
+      'stroke="#b45309" stroke-width="1.4"/><text x="14" y="17.1" font-size="9" font-weight="800" ' +
+      'text-anchor="middle" fill="#b45309">:</text>');
   }
   // The clear button: a dark "c" with the rest of the word in grey, like the
   // old bottom-bar button, sized to sit among the square toolbar icons.
