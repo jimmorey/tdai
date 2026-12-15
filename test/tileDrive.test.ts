@@ -504,8 +504,9 @@ describe("bank: v and x instructions", () => {
     assert.equal(execute(defaultCurrent(G), "vA", new PolygonSet(G)).history, "3");
     assert.equal(execute(defaultCurrent(G), "va", new PolygonSet(G)).history, "3");
     assert.equal(execute(defaultCurrent(G), "v1", new PolygonSet(G)).history, "4o");
-    // bank 0 is "3", bank 1 is "4o": one 3 paired with one 4o chunk.
-    assert.equal(execute(defaultCurrent(G), "m01", new PolygonSet(G)).history, "34o");
+    // bank 0 is "3", bank 1 is "4o": the mix starts with the secondary
+    // "4o" and ends with the primary "3", so it is 4o, 3.
+    assert.equal(execute(defaultCurrent(G), "m01", new PolygonSet(G)).history, "4o3");
     assert.equal(execute(defaultCurrent(G), "f01", new PolygonSet(G)).history, "3");
     // A repeated digit-named bank: "+40" is bank 0 four times.
     assert.equal(execute(defaultCurrent(G), "+40", new PolygonSet(G)).history, "3333");
@@ -597,25 +598,61 @@ describe("mix: chunking helpers", () => {
     assert.deepEqual(splitChunks(""), []);
   });
 
-  it("mixChunks interleaves, replenishing the secondary and adding one more", () => {
+  it("mixChunks interleaves, starting with the secondary and ending with the primary", () => {
     assert.equal(
       mixChunks(splitChunks("5p5p5p5p"), splitChunks("4o")),
-      "5p4o5p4o5p4o5p4o",
+      "4o5p4o5p4o5p4o5p",
     );
     assert.equal(
       mixChunks(splitChunks("5p<5p>5p<5p>5p<5p>5p<5p>5p<5p>"), splitChunks("3r3<i")),
-      "5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i",
+      "3r5p<3<i5p>3r5p<3<i5p>3r5p<3<i5p>3r5p<3<i5p>3r5p<3<i5p>",
     );
-    assert.equal(mixChunks([], ["x"]), "");
+    // The primary fixes the length: N primary chunks make 2N chunks.
+    assert.equal(mixChunks(splitChunks("5555"), splitChunks("4")), "45454545");
+    assert.equal(mixChunks(["5p"], ["3", "4"]), "35p");
+    // An empty primary returns the secondary's first chunk; with both
+    // empty, nothing.
+    assert.equal(mixChunks([], ["x"]), "x");
+    assert.equal(mixChunks([], []), "");
+    assert.equal(mixChunks([], ["3", "4"]), "3");
+    assert.equal(mixChunks(["5p"], []), "5p");
   });
 });
 
 describe("execute: the m (mix) instruction", () => {
-  it("mixes two named banks: +4[5p] xA 4o xB mAB", () => {
+  it("your example (A=5555, B=4, mAB) yields 45454545", () => {
     resetBank();
     const set = new PolygonSet(G);
-    execute(defaultCurrent(G), "+4[5p] xA 4o xB mAB xC", set);
-    assert.equal(bank[2], "5p4o5p4o5p4o5p4o");
+    // A is four squares, B one square. The mix pairs each B chunk with an
+    // A chunk, so four A chunks give eight: B, A, B, A, B, A, B, A.
+    const res = execute(defaultCurrent(G), "5555xA4xBmAB", set);
+    assert.equal(res.history, "45454545");
+  });
+
+  it("your colon example (A=55:55, B=4:4, mAB) yields 4:454:45:54:45", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    // A splits (on its unglued ':') into two chunks, 55:5 and 5; B into two,
+    // 4:4 and 4. The mix is B1, A1, B2, A2.
+    const res = execute(defaultCurrent(G), "55:55xA4:4xBmAB", set);
+    assert.equal(res.history, "4:454:45:54:45");
+  });
+
+  it("mixes two named banks: +4[5p]xA 4oxB mAB", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    execute(defaultCurrent(G), "+4[5p]xA 4oxB mAB xC", set);
+    assert.equal(bank[2], "4o5p4o5p4o5p4o5p");
+  });
+
+  it("starts with a chunk of the secondary (B) and ends with A", () => {
+    resetBank();
+    // A = three pentagons (from +3[5p]), B = one square (4o).
+    bank[0] = "5p5p5p";
+    bank[1] = "4o";
+    const res = execute(defaultCurrent(G), "mAB", new PolygonSet(G));
+    // B, A, B, A, B, A -> the square first (one per pentagon), pentagon last.
+    assert.equal(res.history, "4o5p4o5p4o5p");
   });
 
   it("mixes two anonymous banks", () => {
@@ -624,14 +661,14 @@ describe("execute: the m (mix) instruction", () => {
     execute(defaultCurrent(G), "m[+5[5p<5p>]][3r3<i] xA", set);
     assert.equal(
       bank[0],
-      "5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i5p<3r5p>3<i",
+      "3r5p<3<i5p>3r5p<3<i5p>3r5p<3<i5p>3r5p<3<i5p>3r5p<3<i5p>",
     );
   });
 
   it("mix grows the expected polygons (4 pentagons + 4 squares)", () => {
     resetBank();
     const set = new PolygonSet(G);
-    execute(defaultCurrent(G), "+4[5p] xA 4o xB mAB", set);
+    execute(defaultCurrent(G), "+4[5p]xA 4oxB mAB", set);
     assert.equal(set.list().filter((p) => p.n === 5).length, 4);
     assert.equal(set.list().filter((p) => p.n === 4).length, 4);
   });
@@ -673,7 +710,12 @@ describe("chunk glue: the : instruction", () => {
   it("mix honours the glue to alter the interleave", () => {
     assert.equal(
       mixChunks(splitChunks("5>r:5p5i<:5r"), splitChunks("4o")),
-      "5>r:5p4o5i<:5r4o",
+      "4o5>r:5p4o5i<:5r",
+    );
+    // Colons in both operands: two chunks in each, mixed B1 A1 B2 A2.
+    assert.equal(
+      mixChunks(mixChunkList("55:55"), mixChunkList("4:4")),
+      "4:454:45:54:45",
     );
   });
 
@@ -690,11 +732,71 @@ describe("chunk glue: the : instruction", () => {
     assert.equal(bank[0], "5:5"); // colon survives into the bank
   });
 
+  it("a :{ branch forks the mix, which resumes after the }", () => {
+    // A = "5p:{6b}7o": the branch 6b pairs from the point the forking chunk
+    // reached (after 5p took 4:4), then 7o pairs afresh with 4:4.
+    assert.equal(
+      mixChunks(mixChunkList("5p:{6b}7o"), mixChunkList("4:4")),
+      "4:45p:{4:46b}4:47o",
+    );
+    // A branch with two chunks: both pair from the parent's point.
+    assert.equal(
+      mixChunks(mixChunkList("5p:{6b7o}8i"), mixChunkList("4:4")),
+      "4:45p:{4:46b4:47o}4:48i",
+    );
+    // Nested branches fork again from each parent's point.
+    assert.equal(
+      mixChunks(mixChunkList("5p:{6b:{7o8l}}9p"), mixChunkList("4:4")),
+      "4:45p:{4:46b:{4:47o4:48l}}4:49p",
+    );
+  });
+
+  it("a branch glued into a chunk keeps that chunk whole", () => {
+    // ":{" ends the glue at the branch's first polygon, so 5p:{6b is one
+    // chunk; the mix pairs it once.
+    assert.deepEqual(mixChunkList("5p:{6b}"), ["5p:{6b}"]);
+    assert.equal(mixChunks(mixChunkList("5p:{6b}"), mixChunkList("4o")), "4o5p:{4o6b}");
+  });
+
+  it("an unglued { forks from its own chunk, body and all", () => {
+    // The unglued "{" starts a chunk of its own, so the chunk before it is
+    // what takes the first secondary; the branch that follows forks from
+    // that point and its body pairs on. The "{" itself rides on the chunk
+    // before it (it begins no polygon), so that chunk still counts once.
+    assert.deepEqual(mixChunkList("5p{6b7o}8i"), ["5p{", "6b", "7o}", "8i"]);
+    assert.equal(
+      mixChunks(mixChunkList("5p{6b7o}8i"), mixChunkList("4:4")),
+      "4:45p{4:46b4:47o}4:48i",
+    );
+  });
+
+  it("a secondary branch is closed before the primary's }", () => {
+    // The secondary 4:{3g opens a brace its next chunk (4h}) closes, so the
+    // chunking keeps it balanced across the pair.
+    assert.equal(
+      mixChunks(mixChunkList("5p:{6b}"), mixChunkList("4:{3g4h}")),
+      "4:{3g5p:{4h}6b}",
+    );
+    // 4{5 opens a brace that never closes: the repair closes it at the
+    // primary's "}", so the primary's own "}" still pops its frame.
+    assert.equal(
+      mixChunks(mixChunkList("5p:{6b}"), mixChunkList("4{5}")),
+      "4{5p:{5}6b}",
+    );
+  });
+
+  it("unbalanced braces in a mix operand throw", () => {
+    assert.throws(() => mixChunks(["5p:{6b"], ["4o"]), TileDriveError);
+    assert.throws(() => mixChunks(["5p6b}"], ["4o"]), TileDriveError);
+    assert.throws(() => mixChunks(["5p"], ["4{5"]), TileDriveError);
+    assert.throws(() => mixChunks(["5p"], ["4}5"]), TileDriveError);
+  });
+
   it("named-bank mix with glue", () => {
     resetBank();
     const set = new PolygonSet(G);
     execute(defaultCurrent(G), "5>r:5p5i<:5r xA 4o xB mAB xC", set);
-    assert.equal(bank[2], "5>r:5p4o5i<:5r4o");
+    assert.equal(bank[2], "4o5>r:5p4o5i<:5r");
   });
 });
 
@@ -952,6 +1054,18 @@ describe("backup: the / instruction", () => {
     assert.equal(backupText("44>44>4<46<4"), "46>44>4<44<4");
   });
 
+  it("honours the : glue instead of stripping it", () => {
+    // A colon-joined run is one chunk: reversed, it stays glued and the
+    // odd-sided 3 gains the compensating "<" after its polygon ("3<").
+    assert.equal(backupText("3i:4"), "4:3<i");
+    // The glue makes 5p:5p one chunk: its two pentagons are backed up
+    // within it (each odd-sided, so each gains "<"), then 6b goes first.
+    assert.equal(backupText("5p:5p6b"), "6b5<p:5<p");
+    // ":" on both sides joins all three polygons into one chunk; backed up
+    // inside it, 4r goes last and the turns swap.
+    assert.equal(backupText("4o<:5<<i:4r"), "4r:5<>>i:4o>");
+  });
+
   it("execute: anonymous block", () => {
     resetBank();
     const set = new PolygonSet(G);
@@ -960,7 +1074,20 @@ describe("backup: the / instruction", () => {
   });
 
   it("satisfies the identity /A 2> vA 2> -> origin (even and odd banks)", () => {
-    for (const A of ["44>44>4<46<4", "5", "454>5<", "3<3<3", "5>5>5>5", "4<4<4", "6<6<6<6", "44<<44"]) {
+    for (const A of [
+      "44>44>4<46<4",
+      "5",
+      "454>5<",
+      "3<3<3",
+      "5>5>5>5",
+      "4<4<4",
+      "6<6<6<6",
+      "44<<44",
+      "3i:4", // a colon-joined bank backs up to the origin too
+      "4>5<:3i6", // glue in the middle of a longer bank
+      "5:5", // a ":" between two identical polygons (no boundary at all)
+      "4<:4>", // a colon-joined run that turns
+    ]) {
       resetBank();
       bank[0] = A;
       const set = new PolygonSet(G);
@@ -1068,21 +1195,21 @@ describe("expandForAnimation", () => {
     assert.deepEqual(animations[0].steps.map((s) => s.text), ["4o5b", "4o5b"]);
   });
 
-  it("mAB alternates chunks from A and B until the mix is finished", () => {
+  it("mAB alternates chunks from B and A, starting with B and ending with A", () => {
     setBanks({ 0: "5p5p5p5p", 1: "4o" });
     const { animations } = execute(defaultCurrent(G), "mAB", new PolygonSet(G), {
       animate: true,
     });
     assert.ok(animations);
     const a = animations[0];
-    assert.equal(a.text, "5p4o5p4o5p4o5p4o");
+    assert.equal(a.text, "4o5p4o5p4o5p4o5p");
     assert.deepEqual(
       a.steps.map((s) => [s.text, s.from]),
       [
-        ["5p", "A"], ["4o", "B"],
-        ["5p", "A"], ["4o", "B"],
-        ["5p", "A"], ["4o", "B"],
-        ["5p", "A"], ["4o", "B"],
+        ["4o", "B"], ["5p", "A"],
+        ["4o", "B"], ["5p", "A"],
+        ["4o", "B"], ["5p", "A"],
+        ["4o", "B"], ["5p", "A"],
       ],
     );
   });
@@ -1090,7 +1217,8 @@ describe("expandForAnimation", () => {
   it("mDC with a one-chunk C is 20 steps", () => {
     // C := 4':4{,:4:4:6}:3:3 (stored with sC). It is a single colon-joined
     // run — polygons, braces, turns and ":" only — so it is one chunk. D :=
-    // +a[5] is ten squares, ten chunks. A 10-pair mix is therefore 20 steps.
+    // +a[5] is ten squares, ten chunks. The mix pairs each D chunk with a C
+    // chunk, so two per D chunk: 20 steps.
     const cText = "4':4{,:4:4:6}:3:3";
     const cStored = execute(defaultCurrent(G), "sC[" + cText + "]", new PolygonSet(G));
     assert.equal(cStored.history, "");
@@ -1117,14 +1245,14 @@ describe("expandForAnimation", () => {
     });
     assert.ok(animations);
     const a = animations[0];
-    // Hand-computed: each pair is one square of D then all of C.
-    assert.equal(a.text, ("5" + "4':4{<:4:4:6}:3:3").repeat(10));
-    assert.equal(a.steps.length, 20, "ten D chunks, ten C chunks");
-    // Hand-listed: D, C, D, C, ... for ten pairs, with the actual texts.
+    // Hand-computed: each pair is all of C then one square of D.
+    assert.equal(a.text, ("4':4{<:4:4:6}:3:3" + "5").repeat(10));
+    assert.equal(a.steps.length, 20, "ten C chunks and ten D chunks");
+    // Hand-listed: C, D, C, D, ... for ten pairs, with the actual texts.
     const expected: [string, string][] = [];
     for (let k = 0; k < 10; k++) {
-      expected.push(["5", "D"]);
       expected.push(["4':4{<:4:4:6}:3:3", "C"]);
+      expected.push(["5", "D"]);
     }
     assert.deepEqual(a.steps.map((st) => [st.text, st.from]), expected);
   });
@@ -1146,6 +1274,14 @@ describe("expandForAnimation", () => {
       [{ 0: "{4o5b}" }, "+2A"],
       [{ 0: "5p{4o5b}6b" }, "+2A"],
       [{ 0: "5p{4o5b}", 1: "{3r}6b" }, "mAB"],
+      [{ 0: "5p:{6b}7o", 1: "4:4" }, "mAB"],
+      [{ 0: "5p:{6b7o}8i", 1: "4:4" }, "mAB"],
+      [{ 0: "5p:{6b:{7o8l}}9p", 1: "4:4" }, "mAB"],
+      [{ 0: "5p:{6b}", 1: "4:{3g4i}" }, "mAB"],
+      [{ 0: "5p{6b7o}8i", 1: "4:4" }, "mAB"],
+      // A branch opened inside the secondary: the animation must splice the
+      // same repaired text the runtime does.
+      [{ 0: "5p:{6b}", 1: "4{5}" }, "mAB"],
       [{ 0: "4o5b" }, "+4A"],
     ];
     for (const [banks, script] of cases) {
@@ -1183,7 +1319,12 @@ describe("expandForAnimation", () => {
       const rebuilt = frameProgram(anims, anims.map((a) => a.steps.length));
       setBanks(banks);
       const rebuiltSet = new PolygonSet(G);
-      const rebuiltRes = execute(defaultCurrent(G), rebuilt, rebuiltSet);
+      let rebuiltRes;
+      try {
+        rebuiltRes = execute(defaultCurrent(G), rebuilt, rebuiltSet);
+      } catch (e) {
+        throw new Error(`rebuilt "${rebuilt}" for ${script}: ${(e as Error).message}`);
+      }
       assert.deepEqual(rebuiltRes.history, plain.history, `history for ${script}`);
       assert.equal(rebuiltSet.size, plainSet.size, `set size for ${script}`);
       assert.equal(rebuiltRes.updates.length, plain.updates.length, `updates for ${script}`);

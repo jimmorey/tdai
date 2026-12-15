@@ -1065,7 +1065,7 @@ describe("TilePaint page: / | + m f operators inline their result only", () => {
     assert.equal(g.TilePaint.pendingBank, "mA", "one letter yet, still waiting");
     p.key("B", "KeyB");
     assert.equal(g.TilePaint.pendingBank, null);
-    assert.equal(code(p), "5p4o", "banks interleaved: 5p4o");
+    assert.equal(code(p), "4o5p", "one B chunk, then the A chunk");
     assert.ok(!code(p).includes("m"), "no m operator in the executed code");
   });
 
@@ -1075,7 +1075,7 @@ describe("TilePaint page: / | + m f operators inline their result only", () => {
     assert.equal(g.TilePaint.pendingBank, "/");
     p.key("A", "KeyA");
     assert.equal(g.TilePaint.pendingBank, null);
-    assert.equal(code(p), "5p<", "bank A reversed");
+    assert.equal(code(p), "5<p", "bank A mirrored (the compensating turn lands after its polygon)");
     assert.ok(!code(p).includes("/"), "no / operator in the executed code");
   });
 
@@ -1938,8 +1938,8 @@ describe("TilePaint: the \":\" chunk glue", () => {
     g.TDAI.bank[0] = "3:3"; // one glued chunk
     g.TDAI.bank[1] = "4o";
     p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
-    assert.equal(g.TilePaint.animTotal, 2, "one A chunk and one B chunk");
-    assert.equal(code(p), "3:34o", "the mix keeps the glue in the code");
+    assert.equal(g.TilePaint.animTotal, 2, "one B chunk, then the one A chunk");
+    assert.equal(code(p), "4o3:3", "the mix keeps the glue in the code");
   });
 
   it("a typed colon reaches a bank through x, and the bank mixes as one chunk", () => {
@@ -1952,7 +1952,7 @@ describe("TilePaint: the \":\" chunk glue", () => {
     assert.equal(code(p), "", "x clears the editor");
     g.TDAI.bank[1] = "4o";
     p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
-    assert.equal(g.TilePaint.animTotal, 2, "3:3 is one chunk, so one pair");
+    assert.equal(g.TilePaint.animTotal, 2, "3:3 is one chunk, so one B + A pair");
   });
 });
 
@@ -2001,25 +2001,46 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     assert.equal(code(p), "4o5b".repeat(5), "the committed script is complete");
   });
 
-  it("mAB alternates a chunk from A then a chunk from B", () => {
+  it("mAB alternates a chunk from B then a chunk from A", () => {
     const p = mountPage();
     const g = globalThis as any;
     g.TDAI.bank[0] = "5p5p5p";
     g.TDAI.bank[1] = "4o";
     p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
-    assert.equal(g.TilePaint.animTotal, 6, "three A chunks interleaved with B");
-    assert.equal(g.TilePaint.visibleCode, "5p", "first chunk from A");
+    assert.equal(g.TilePaint.animTotal, 6, "three A chunks, each preceded by a B chunk");
+    assert.equal(g.TilePaint.visibleCode, "4o", "first chunk from B");
     g.TilePaint.animTick();
-    assert.equal(g.TilePaint.visibleCode, "5p4o", "then a chunk from B");
+    assert.equal(g.TilePaint.visibleCode, "4o5p", "then a chunk from A");
     g.TilePaint.animTick();
-    assert.equal(g.TilePaint.visibleCode, "5p4o5p", "then A again");
+    assert.equal(g.TilePaint.visibleCode, "4o5p4o", "then B again");
     g.TilePaint.animTick();
-    assert.equal(g.TilePaint.visibleCode, "5p4o5p4o");
-    // Finish it: the committed code is the whole mix, with no operator shown.
-    g.TilePaint.animTick(); g.TilePaint.animTick(); g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "4o5p4o5p");
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "4o5p4o5p4o", "B before each A chunk");
+    // Finish it (a step past the last one settles the animation): the
+    // committed code is the whole mix, ending on A, with no operator shown.
+    for (let k = 0; k < 10 && g.TilePaint.animating; k++) g.TilePaint.animTick();
     assert.equal(g.TilePaint.animating, false);
-    assert.equal(code(p), "5p4o5p4o5p4o");
+    assert.equal(code(p), "4o5p4o5p4o5p");
     assert.ok(!code(p).includes("m"));
+  });
+
+  it("a :{ branch animates as its own steps, ending balanced", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    g.TDAI.bank[0] = "5p:{6b7o}8i";
+    g.TDAI.bank[1] = "4:4";
+    p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
+    // 4:4, 5p:{, 4:4, 6b, 4:4, 7o, }, 4:4, 8i
+    assert.equal(g.TilePaint.animTotal, 9, "four secondary chunks plus the brace steps");
+    assert.equal(g.TilePaint.visibleCode, "4:4", "first chunk from B");
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "4:45p:{", "the forking chunk ends at its :{");
+    g.TilePaint.animTick();
+    assert.equal(g.TilePaint.visibleCode, "4:45p:{4:4", "then the branch's first secondary");
+    for (let k = 0; k < 20 && g.TilePaint.animating; k++) g.TilePaint.animTick();
+    assert.equal(g.TilePaint.animating, false);
+    assert.equal(code(p), "4:45p:{4:46b4:47o}4:48i", "the whole mix, branch balanced");
   });
 
   it("mDC with a one-chunk C has 20 steps in the page", () => {
@@ -2031,7 +2052,7 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     g.TDAI.bank[3] = "5".repeat(10); // D := +a[5], ten squares
     p.key("m"); p.key("D", "KeyD"); p.key("C", "KeyC");
     assert.equal(g.TilePaint.animTotal, 20, "ten D chunks, ten C chunks");
-    assert.equal(g.TilePaint.visibleCode, "5", "first chunk: one square from D");
+    assert.equal(g.TilePaint.visibleCode, "4':4{<:4:4:6}:3:3", "first chunk: all of C");
     // Every step adds one chunk; the last one finishes the mix with no error.
     for (let k = 0; k < 25 && g.TilePaint.animating; k++) g.TilePaint.animTick();
     assert.equal(g.TilePaint.animating, false);
@@ -2040,7 +2061,7 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     // instruction), so the mix is spelled out in full.
     assert.equal(
       code(p),
-      ("5" + "4':4{<:4:4:6}:3:3").repeat(10),
+      ("4':4{<:4:4:6}:3:3" + "5").repeat(10),
       "the committed code is the full mix",
     );
   });
@@ -2118,12 +2139,13 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     const p = mountPage();
     const g = globalThis as any;
     g.TDAI.bank[0] = "5p5p5p";
-    // "mAA 44": the mix first, then two squares after it.
+    // "mAA 44": the mix first, then two squares after it. A is three
+    // chunks, so the mix pairs each A chunk with an A chunk: six steps.
     p.expertScript.value = "mAA 44";
     p.expertRun.dispatchEvent({ type: "click" });
-    assert.equal(g.TilePaint.animTotal, 6, "three pairs");
+    assert.equal(g.TilePaint.animTotal, 6, "three A chunks, each preceded by an A chunk");
     assert.equal(g.TilePaint.visibleCode, "5p", "the first frame is the first mix chunk");
-    for (let k = 0; k < 6; k++) g.TilePaint.animTick();
+    for (let k = 0; k < 7; k++) g.TilePaint.animTick();
     assert.equal(g.TilePaint.animating, false);
     assert.equal(g.TilePaint.visibleCode, "5p5p5p5p5p5p44", "the trailing squares follow the mix");
   });

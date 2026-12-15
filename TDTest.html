@@ -1833,14 +1833,27 @@ function persist(poly, set, updates) {
  *    anonymous block: "+5[4o5b]" splices "4o5b" five times.
  *  - "mRS": mix — interleave the chunks of bank R (primary) with the
  *    chunks of bank S (secondary), splicing the result in at the current
- *    position. A chunk is one polygon instruction together with the
+ *    position. The mix starts with a chunk of the secondary and ends with
+ *    a chunk of the primary: one S chunk, then an R chunk, alternating.
+ *    A chunk is one polygon instruction together with the
  *    colour/turn/trail/brace instructions that follow it up to the next
- *    polygon; a new chunk begins whenever a new polygon is introduced.
- *    The secondary bank is cyclically replenished from its original
- *    contents whenever it runs out; when the primary bank runs out,
- *    exactly one more secondary chunk is appended and the mix ends.
- *    Either operand may instead be an anonymous block: "m[...][...]".
- *    E.g. bank A="5p5p5p5p", bank B="4o", "mAB" -> "5p4o5p4o5p4o5p4o".
+ *    polygon; a new chunk begins whenever a new polygon is introduced,
+ *    and a ":" joins the polygons on either side into one composite
+ *    chunk. The secondary bank is cyclically replenished from its
+ *    original contents whenever it runs out, so a primary of N chunks is
+ *    paired with N secondary chunks (2N chunks in all). E.g. bank
+ *    A="5p5p5p5p", bank B="4o", "mAB" -> "4o5p4o5p4o5p4o5p". Either
+ *    operand may instead be an anonymous block: "m[...][...]".
+ *
+ *    A branch forks the mix the way "{" saves the current polygon's
+ *    environment: the secondary position is part of what is saved. The
+ *    "{" must be glued with a ":" (":{") so it never splits a chunk, and
+ *    the branch's chunks pair with the secondary from the point the
+ *    forking chunk had reached; at "}" the primary carries on from its
+ *    own position. So with A="5p:{6b}7o", B="4:4", "mAB" ->
+ *    "4:45p:{4:46b}4:47o" (6b pairs with 4:4, then 7o pairs afresh).
+ *    A secondary chunk that opens a brace the primary does not close is
+ *    repaired by closing it before the primary's own "}".
  *  - "fRS": format — re-chunk bank R (primary) using the colon pattern of
  *    bank S (the format). The primary's own ":" markers are stripped and
  *    each of its chunks supplies one polygon slot; bank S is split into
@@ -1875,7 +1888,8 @@ function persist(poly, set, updates) {
  *    is kept in the history, so when a bank is mixed with "m" the ":"
  *    merges the chunk before it with the chunk after it into a single
  *    chunk (e.g. "4o<:5<<i:4r" is one chunk), altering the interleave.
-
+ *    A ":{" glues a branch to the current chunk; that brace is the fork
+ *    point, see "mRS".
  *
  * Splicing happens at the current position, so the captured history
  * (what "x" stores) reflects the instructions as they actually ran.
@@ -1885,6 +1899,14 @@ function persist(poly, set, updates) {
  * Every performed effect is recorded as a reversible Update and also
  * returned. Rotations of unattached polygons (e.g. the default current
  * before any digit) are not recorded: they have no effect on the set.
+ *
+ * Pass `{ animate: true }` to also collect an AnimExpansion for every
+ * "+N" and "m" instruction (see expandForAnimation): each splits the
+ * program it contributes into animation steps — "+5A" adds the whole of
+ * A five times (one step per copy), and "mAB" one chunk of B then one of
+ * A alternately (starting with B and ending with A) — so a UI can reveal
+ * them one step at a time. It costs a little extra work and changes
+ * nothing else.
  */
 /** Upper bound on total spliced instructions, guarding runaway recursion. */
 const MAX_EXPANSION = 1_000_000;
@@ -1895,8 +1917,9 @@ const MAX_EXPANSION = 1_000_000;
  * leading run of non-digit instructions is attached to the first chunk.
  * A ":" glues the chunk before it to the chunk after it, so the digit
  * that follows a ":" continues the current chunk instead of starting a
- * new one (several chunks may be joined with repeated ":"). An empty bank
- * yields no chunks.
+ * new one (several chunks may be joined with repeated ":"). A "}": ends
+ * a chunk too, as the end of the branch its "{" began, unless a ":" glued
+ * it. An empty bank yields no chunks.
  */
 function splitChunks(s) {
     const out = [];
@@ -1910,7 +1933,7 @@ function splitChunks(s) {
             glue = true;
             continue;
         }
-        if (SIDES_BY_INSTRUCTION[ch] !== undefined) {
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined || ch === "}") {
             if (cur !== null && !glue) {
                 out.push(cur);
                 cur = null;
@@ -1929,31 +1952,219 @@ function splitChunks(s) {
     return out;
 }
 /**
- * Interleave the primary bank's chunks with the secondary bank's chunks,
- * starting with the primary. The secondary bank is cyclically replenished
- * from its original contents whenever it runs out. When the primary bank
- * runs out of chunks, exactly one more chunk from the secondary source is
- * appended and the mix ends.
+ * Split a program into the chunks a "m" mix counts. This is splitChunks,
+ * except that a ":" glues the polygon before it to the polygon after it
+ * into one composite chunk. Every ":" the language leaves in a program is
+ * a glue the user asked for, so for mixing a ":" always joins its two
+ * neighbours (splitChunks' own deferred-":" bookkeeping only matters when
+ * a program starts with a ":"). For example "4r:6{4o5b}" yields "4r:6{"
+ * and "4o" and "5b:3:3}" — each a chunk a 2x2 mix can take. A single
+ * program that is one colon-joined run — polygons, braces and ":"
+ * only, with no free-standing colour/turn/trail instruction — has no
+ * unglued boundary at all, so it is one chunk: "4':4{<:4:4:6}:3:3".
+ *
+ * A ":" also glues the "{" after it (":{"), so a branch stays in the
+ * chunk it forks from; the glue ends at the branch's first polygon, so
+ * "5p:{6b" is one chunk and a branch that runs on begins a new chunk
+ * after it ("5p:{6b", "7o}"), which the mix keeps together (see mixPlan).
+ */
+function mixChunkList(s) {
+    const out = [];
+    let cur = null;
+    let glue = false;
+    for (const ch of s) {
+        if (ch === ":") {
+            // A ":" joins the polygon before it to the one after: keep it in the
+            // current chunk and make the next polygon fall into the same chunk.
+            // A "{" after it stays too, so ":{…}" reaches the mix as one chunk
+            // (the branch it forks); any other "{" still starts the next chunk.
+            if (cur === null)
+                cur = "";
+            cur += ch;
+            glue = true;
+            continue;
+        }
+        if (ch === "{") {
+            // A "{" continues the chunk when glued (":{"), and the glue survives
+            // until the branch's first polygon ("…:{6b}" is one chunk). A "{" not
+            // glued is just a boundary like any other instruction: the polygon
+            // after it (or the "}" ending a branch) starts the next chunk.
+            if (cur === null)
+                cur = "";
+            cur += ch;
+            continue;
+        }
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined && !glue) {
+            if (cur !== null)
+                out.push(cur);
+            cur = null;
+        }
+        if (cur === null)
+            cur = "";
+        cur += ch;
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined)
+            glue = false;
+    }
+    if (cur !== null)
+        out.push(cur);
+    return out;
+}
+/** Throws unless every brace in a mix operand finds its partner. */
+function checkBraceBalance(parts) {
+    let depth = 0;
+    for (const ch of parts.join("")) {
+        if (ch === "{")
+            depth++;
+        else if (ch === "}" && --depth < 0)
+            throw new TileDriveError("unmatched '}' in mix");
+    }
+    if (depth !== 0)
+        throw new TileDriveError("unmatched '{' in mix");
+}
+/** The net "{" a text opens (a stray "}" makes it negative). */
+function braceDelta(text) {
+    let depth = 0;
+    for (const ch of text) {
+        if (ch === "{")
+            depth++;
+        else if (ch === "}")
+            depth--;
+    }
+    return depth;
+}
+/**
+ * The mix plan for two operand texts: one secondary chunk before each
+ * primary chunk, N primary chunks taking N secondary chunks (2N in all),
+ * the secondary repeating as it runs out.
+ *
+ * A "{" forks the mix the way "{" saves the current polygon's environment,
+ * with the secondary position as part of that environment: the forking
+ * chunk takes its secondary as usual, the branch continues from there, and
+ * "}" restores the position, so the next chunk after the branch re-pairs
+ * with the chunk the branch's first chunk did. A "{" glued with a ":" (":{")
+ * stays in the chunk it forks from; the glue ends at the branch's first
+ * polygon. An unglued "{" simply starts a chunk of its own, which forks the
+ * same way.
+ *
+ * The plan is flat and in splice order: an optional secondary, then primary
+ * text. Concatenating it gives exactly what the mix splices.
+ */
+function mixPlan(primaryText, secondaryText) {
+    const secs = mixChunkList(secondaryText);
+    checkBraceBalance(secs);
+    let cursor = 0;
+    const take = () => secs.length === 0 ? "" : secs[cursor++ % secs.length];
+    // Interleave a chunk list. A chunk's glued "…:{" forks: the head pairs
+    // here, the branch pairs from the same point, and "}" restores it. A
+    // branch may span chunks, so the branch body is the text between "{" and
+    // its matching "}" across the joined chunks; the chunk list is re-split
+    // from the "}" afterwards.
+    const run = (text) => {
+        const plan = [];
+        let rest = text;
+        while (rest.length > 0) {
+            const at = rest.indexOf(":{");
+            if (at < 0) {
+                const chunk = mixChunkList(rest)[0] ?? "";
+                if (chunk === "")
+                    break;
+                plan.push({ sec: take(), chunk });
+                rest = rest.slice(chunk.length);
+                continue;
+            }
+            // Everything from the forking chunk to its closing "}".
+            const close = matchingBrace(rest, at + 1);
+            if (close < 0)
+                throw new TileDriveError("unmatched '{' in mix");
+            // The chunk(s) before the branch: "…:{" is the last of them.
+            plan.push({ sec: take(), chunk: mixChunkList(rest.slice(0, at + 2)).join("") });
+            const resume = cursor;
+            plan.push(...run(rest.slice(at + 2, close)));
+            plan.push({ sec: "", chunk: "}" });
+            cursor = resume;
+            rest = rest.slice(close + 1);
+            // The rest of the chunk that held "}" pairs afresh.
+            const after = mixChunkList(rest)[0] ?? "";
+            if (after !== "" && !after.includes(":{")) {
+                plan.push({ sec: take(), chunk: after });
+                rest = rest.slice(after.length);
+            }
+        }
+        return plan;
+    };
+    return run(primaryText);
+}
+/** Index of the "}" closing the "{" at `start`, or -1 if it never closes. */
+function matchingBrace(text, start) {
+    let depth = 0;
+    for (let i = start; i < text.length; i++) {
+        if (text[i] === "{")
+            depth++;
+        else if (text[i] === "}" && --depth === 0)
+            return i;
+    }
+    return -1;
+}
+/**
+ * Interleave the primary bank's chunks with the secondary bank's chunks:
+ * one secondary chunk before each primary chunk, so N primary chunks give
+ * 2N chunks with the secondary repeating. With braces the mix forks (see
+ * mixPlan): a branch's chunks pair from the parent's point and the parent
+ * resumes from it afterwards. Unbalanced operands throw.
+ *
+ * A secondary chunk may itself open a branch (a "{" without its "}"): the
+ * primary's environment is what finally pops, so the mix closes whatever the
+ * secondary left open wherever the primary closes a branch (and again at the
+ * very end of the mix). The repair keeps the runtime's single brace stack
+ * aligned with the primary's saved frame.
  */
 function mixChunks(primary, secondary) {
+    checkBraceBalance(primary);
+    checkBraceBalance(secondary);
     if (primary.length === 0)
-        return "";
-    if (secondary.length === 0)
-        return primary.join("");
-    let out = "";
-    let ia = 0;
-    let ib = 0;
-    while (ia < primary.length) {
-        out += primary[ia];
-        ia++;
-        // After the last primary chunk this is the single "one more"
-        // secondary chunk; otherwise it is the interleaved pairing chunk.
-        out += secondary[ib % secondary.length];
-        ib++;
-        if (ia >= primary.length)
-            break;
+        return secondary.length === 0 ? "" : secondary[0];
+    return mixParts(primary.join(""), secondary.join(""))
+        .map((p) => p.sec + p.chunk)
+        .join("");
+}
+/**
+ * The mix as an ordered list of splice runs: an optional secondary chunk,
+ * then primary text, with the secondary-side brace repairs already applied.
+ * A run whose `chunk` is the branch-closing "}" is where a secondary branch
+ * that is still open gets closed, just ahead of it. The animation and the
+ * splice both walk this list, so what the animation reveals is exactly what
+ * mixChunks splices.
+ */
+function mixParts(primaryText, secondaryText) {
+    const parts = mixPlan(primaryText, secondaryText);
+    // Brace depth contributed by the secondary alone, since the last primary
+    // brace. If it is still open when the primary closes its branch, the
+    // secondary's frame is on top of the primary's: close it first so the
+    // primary's "}" pops the primary's saved state.
+    let secDepth = 0;
+    const runs = [];
+    for (const part of parts) {
+        secDepth += braceDelta(part.sec);
+        if (secDepth < 0)
+            throw new TileDriveError("unmatched '}' in mix");
+        let chunk = part.chunk;
+        // A secondary branch still open where the primary closes its own is
+        // closed first: the repair rides on that "}" so the primary's brace
+        // pops its own saved frame. This is the only place repair happens; a
+        // secondary ":{ that opens after an earlier secondary branch stays
+        // nested inside it and is closed along with it.
+        if (chunk === "}" && secDepth > 0) {
+            chunk = "}".repeat(secDepth + 1);
+            secDepth = 0;
+        }
+        runs.push({ sec: part.sec, chunk });
     }
-    return out;
+    // A secondary branch left open at the very end of the mix.
+    while (secDepth > 0) {
+        runs.push({ sec: "", chunk: "}" });
+        secDepth--;
+    }
+    return runs;
 }
 /**
  * Describe a format chunk as a count of polygon slots plus, for each gap
@@ -2040,28 +2251,121 @@ function mirrorText(s) {
  * after each odd-sided digit (the same right-leaning-default correction
  * the mirror needs). The result walks the path back to where it started,
  * so "/A 2> vA 2>" always returns the current polygon to the origin line.
+ *
+ * Chunks are mixChunkList's, so a ":" is honoured: a colon-joined run is
+ * one chunk and its polygons are backed up within it, so "3i:4" becomes
+ * "4:3<i" (4 first) rather than "43i<", and the glue is kept. A ":" that
+ * the chunking left at the front of a chunk only glued it to the chunk
+ * before it (whose trailing instructions never start a polygon), so it is
+ * dropped; the chunks it joined move as one anyway.
  */
 function backupText(s) {
-    const chunks = splitChunks(s.replace(/:/g, ""));
-    const flipped = chunks.map((c) => {
-        let out = c.replace(/</g, "\u0001").replace(/>/g, "<").replace(/\u0001/g, ">");
-        for (const ch of c) {
-            const ns = SIDES_BY_INSTRUCTION[ch];
-            if (ns !== undefined) {
-                if (ns % 2 === 1)
-                    out += "<";
-                break;
-            }
-        }
-        return out;
-    });
-    return flipped.reverse().join("");
+    const chunks = mixChunkList(s).map((c) => (c.startsWith(":") ? c.slice(1) : c));
+    return chunks.map(backUpChunk).reverse().join("");
 }
 /**
- * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank letter A-Z, or an
- * anonymous [block] which is expanded to its instruction history on a
- * throwaway set (resolving nested +, v, m, f and <> cancellations).
- * Returns the operand text and the index of its final token.
+ * Back one chunk up: reverse its polygons, backing up each (see
+ * backUpInstructions). A ":" separates the chunk's polygons, and each is
+ * backed up on its own — the colons move with their slots, so "4<:3i" backs
+ * up to "3<i:4>".
+ */
+function backUpChunk(chunk) {
+    return chunk.split(":").map(backUpInstructions).reverse().join(":");
+}
+/**
+ * Back one colon-slot up: swap every "<"/">", and after its polygon (if it
+ * has one) add the compensating "<" an odd-sided polygon needs — the same
+ * correction mirrorText makes, but left after the polygon rather than after
+ * the slot's trailing instructions, which belong to that polygon.
+ */
+function backUpInstructions(text) {
+    const mirrored = text.replace(/</g, "\u0001").replace(/>/g, "<").replace(/\u0001/g, ">");
+    for (let k = 0; k < text.length; k++) {
+        const ns = SIDES_BY_INSTRUCTION[text[k]];
+        if (ns === undefined)
+            continue;
+        // Odd-sided polygons need the turn; a 2 (a line) has no inside to
+        // lean, so it gets none, as in mirrorText. Every side count is odd
+        // except the line's 2, so "ns > 2" simply excludes the line.
+        return mirrored.slice(0, k + 1) + (ns > 2 && ns % 2 === 1 ? "<" : "") + mirrored.slice(k + 1);
+    }
+    return mirrored;
+}
+/**
+ * Expand a "+N" or "m" instruction into the sequence of programs that it
+ * contributes, one step per animation frame. Nothing is executed and the
+ * banks are only read; concatenating the steps' text yields exactly the
+ * program that the instruction would splice in.
+ *
+ *  - "+N<W>": one step per copy — W's whole program, N times. Repetition
+ *    is deliberately NOT chunked: "+5A" with A="4o5b" is five steps of
+ *    "4o5b", and "+4A" with A="4" is four steps of "4". A count of 0 (or
+ *    an unreadable one) yields one empty step.
+ *  - "m<W1><W2>": one step per compartment of the mix plan: a chunk of W2,
+ *    then one of W1, and so on, plus one step per brace or branch that
+ *    forks the mix (see mixPlan). Chunks are grouped by colons (see
+ *    mixChunkList), so a two-chunk source is never split finer than its
+ *    colons allow, and the steps join back to exactly what mixChunks splices.
+ *
+ * `start` is the "+" count's base-36 value (ignored for "m"); `end` is the
+ * index of the first operand and `readOperand(j)` returns the operand at j
+ * (its text, its final token index, and its bank letter if it names one).
+ */
+function expandForAnimation(cmd, start, end, readOperand) {
+    const op1 = readOperand(end);
+    if (cmd === "+") {
+        // Repetition is not chunked: each step is one whole copy of the
+        // operand's program, so "+5A" is five steps however many polygons A
+        // holds.
+        const from = op1.letter;
+        if (Number.isNaN(start) || start <= 0)
+            return [{ text: "", from: "" }];
+        const out = [];
+        for (let n = 0; n < start; n++)
+            out.push({ text: op1.text, from });
+        return out;
+    }
+    // "m": one step per compartment of the mix plan (see mixPlan): a
+    // secondary chunk before each primary chunk, and a step of its own for
+    // each brace and branch that forks the mix. Colons group a program's
+    // polygons together for the mix (see mixChunkList).
+    const op2 = readOperand(op1.end + 1);
+    if (op1.text === "" && op2.text === "")
+        return [{ text: "", from: "" }];
+    const plan = mixPlan(op1.text, op2.text);
+    const out = [];
+    for (const part of plan) {
+        if (part.sec !== "")
+            out.push({ text: part.sec, from: op2.letter });
+        if (part.chunk !== "")
+            out.push({ text: part.chunk, from: op1.letter });
+    }
+    return out.length === 0 ? [{ text: "", from: "" }] : out;
+}
+/**
+ * The bank slot a bank operand names, or -1 if `tok` is not an operand. A
+ * slot is one character: a letter, read case-insensitively (a lower-case "a"
+ * names bank 10, A — the letter-number rule the base-36 "+" count uses), or a
+ * digit naming a bank by its number in an operand slot, where a digit can
+ * only be a bank number ("m45" mixes banks 4 and 5, "+40" repeats bank 0).
+ */
+function bankSlot(tok) {
+    if (tok === undefined || tok.length !== 1)
+        return -1;
+    if (tok >= "A" && tok <= "Z")
+        return tok.charCodeAt(0) - 65;
+    if (tok >= "a" && tok <= "z")
+        return tok.toUpperCase().charCodeAt(0) - 65;
+    if (tok >= "0" && tok <= "9")
+        return tok.charCodeAt(0) - 48;
+    return -1;
+}
+/**
+ * Read one `m`/`f`/`|`/`/` operand at `prog[j]`: a bank operand (one
+ * character — see bankSlot), or an anonymous [block] which is expanded to its
+ * instruction history on a throwaway set (resolving nested +, v, m, f and
+ * <> cancellations). Returns the operand text, the index of its final
+ * token, and the bank letter it names ("" for a [block]).
  */
 function readOperand(prog, j, seed, cmd) {
     const t = prog[j];
@@ -2069,12 +2373,13 @@ function readOperand(prog, j, seed, cmd) {
         const end = findBlockEnd(prog, j);
         const inner = prog.slice(j + 1, end).join("");
         const expanded = execute(seed, inner, new PolygonSet(seed.geometry));
-        return { text: expanded.history, end };
+        return { text: expanded.history, end, letter: "" };
     }
-    if (t !== undefined && t >= "A" && t <= "Z") {
-        return { text: bank[t.charCodeAt(0) - 65], end: j };
+    const slot = bankSlot(t);
+    if (slot >= 0) {
+        return { text: bank[slot], end: j, letter: String.fromCharCode(65 + slot) };
     }
-    throw new TileDriveError(`'${cmd}' operands must be bank letters A-Z or [blocks]`);
+    throw new TileDriveError(`'${cmd}' operands must be a bank (a letter or a digit) or a [block]`);
 }
 /** Index of the ']' matching the '[' at `start` (depth-aware). */
 function findBlockEnd(prog, start) {
@@ -2090,7 +2395,8 @@ function findBlockEnd(prog, start) {
     }
     throw new TileDriveError("unmatched '['");
 }
-function execute(current, script, set) {
+function execute(current, script, set, opts = {}) {
+    const anim = opts.animate ? [] : null;
     // ',' and '.' are the unshifted forms of '<' and '>': accept them as
     // left/right rotation instructions.
     script = script.replace(/,/g, "<").replace(/\./g, ">");
@@ -2112,6 +2418,34 @@ function execute(current, script, set) {
     let cur = current;
     let history = "";
     let spliced = 0;
+    // Animation descriptors report the "+N" / "m" expansion in ORIGINAL-script
+    // coordinates, so the loop index is mapped back through `offset`: the net
+    // growth of every splice so far. Every splicing instruction ([ ], v, +, m,
+    // f, |, /, ?) adds its delta here, not only the two that are animated.
+    let offset = 0;
+    function originalIndex(liveIndex) {
+        return liveIndex - offset;
+    }
+    function captureAnim(at, width, content, steps) {
+        if (!anim)
+            return;
+        anim.push({
+            at: originalIndex(at),
+            width,
+            text: content.join(""),
+            steps,
+            program: "", // the caller fills in the original script
+        });
+    }
+    // Same shape as the "m" seed below: a copy of the initial current
+    // polygon for expanding [block] operands on a throwaway set.
+    function animSeed() {
+        return new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
+            direction: initial.direction,
+            colour: initial.colour,
+            leaveTrail: initial.leaveTrail,
+        });
+    }
     // A rotation's update is held pending until we know the next
     // instruction does not cancel it ("<>" / "><" are net-zero pairs).
     let pendingRotate = null;
@@ -2174,23 +2508,27 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i, end - i + 1, ...content);
+            offset += content.length - (end - i + 1);
             i--; // reprocess this position, now holding the contents
             continue;
         }
         if (ch === "v") {
-            const letter = prog[++i];
-            if (letter === undefined || letter < "A" || letter > "Z") {
-                throw new TileDriveError("'v' must be followed by a bank letter A-Z");
+            const slot = bankSlot(prog[i + 1]);
+            if (slot < 0) {
+                throw new TileDriveError("'v' must be followed by a bank (a letter or a digit)");
             }
-            const content = bank[letter.charCodeAt(0) - 65].split("");
+            const content = bank[slot].split("");
             spliced += content.length;
             if (spliced > MAX_EXPANSION) {
                 throw new TileDriveError("expansion limit exceeded");
             }
-            prog.splice(i + 1, 0, ...content);
+            prog.splice(i + 2, 0, ...content);
+            offset += content.length;
+            i++; // continue at the end of the operand
             continue;
         }
         if (ch === "+") {
+            const plusAt = i;
             const digitChar = prog[++i];
             const reps = digitChar !== undefined && /[0-9a-z]/i.test(digitChar)
                 ? parseInt(digitChar, 36)
@@ -2199,18 +2537,27 @@ function execute(current, script, set) {
                 throw new TileDriveError("'+' must be followed by a base-36 repetition count (0-9, a-z)");
             }
             const target = prog[++i];
+            const opStart = i;
+            const slot = bankSlot(target);
+            // Width of the instruction text: "+", the count, and the operand (a
+            // bank operand, or the whole [block]).
+            const opEnd = target === "[" ? findBlockEnd(prog, i) : i;
+            const width = opEnd - plusAt + 1;
+            // The animation reads the operand once, before the program is spliced
+            // (afterwards the operand tokens are overwritten).
+            const plusOp = anim ? readOperand(prog, opStart, animSeed(), "+") : null;
+            const plusSteps = plusOp
+                ? expandForAnimation("+", reps, opStart, () => plusOp)
+                : [];
             let content;
             if (target === "[") {
-                const end = findBlockEnd(prog, i);
-                content = prog.slice(i + 1, end);
-                prog.splice(i, end - i + 1); // drop the block token
-                i--; // position now starts the spliced repetitions
+                content = prog.slice(opStart + 1, opEnd);
             }
-            else if (target !== undefined && target >= "A" && target <= "Z") {
-                content = bank[target.charCodeAt(0) - 65].split("");
+            else if (slot >= 0) {
+                content = bank[slot].split("");
             }
             else {
-                throw new TileDriveError("'+N' must be followed by a bank letter A-Z or a [block]");
+                throw new TileDriveError("'+N' must be followed by a bank letter or digit, or a [block]");
             }
             spliced += content.length * reps;
             if (spliced > MAX_EXPANSION) {
@@ -2219,29 +2566,44 @@ function execute(current, script, set) {
             const copies = [];
             for (let r = 0; r < reps; r++)
                 copies.push(...content);
-            prog.splice(i + 1, 0, ...copies);
+            if (anim)
+                captureAnim(plusAt, width, copies, plusSteps);
+            // The instruction's whole text (operator, count, operand) is in the
+            if (target === "[") {
+                prog.splice(opStart, opEnd - opStart + 1, ...copies);
+                i = opStart - 1; // continue just before the copies
+            }
+            else {
+                prog.splice(opEnd + 1, 0, ...copies);
+            }
+            offset += copies.length + 1 - width;
             continue;
         }
         if (ch === "m") {
             // Mix: interleave the chunks of two banks. The first operand names
-            // the primary source, the second the secondary source. Each operand
-            // is a bank letter A-Z or an anonymous [block] (like "+N").
-            const seed = new RegularPolygon(UNATTACHED_ID, initial.spec, initial.geometry, {
-                direction: initial.direction,
-                colour: initial.colour,
-                leaveTrail: initial.leaveTrail,
-            });
+            // the primary source, the second the secondary source; the mix
+            // starts with a secondary chunk and ends with a primary chunk. Each
+            // operand is a bank letter A-Z or an anonymous [block] (like "+N").
+            const seed = animSeed();
             const o1 = readOperand(prog, i + 1, seed, "m");
             const o2 = readOperand(prog, o1.end + 1, seed, "m");
-            const mixed = mixChunks(splitChunks(o1.text), splitChunks(o2.text));
+            const mixed = mixChunks(mixChunkList(o1.text), mixChunkList(o2.text));
             const content = mixed.split("");
+            // The steps come from the operands already read above (a [block] is
+            // not re-expanded a second time).
+            const mixSteps = anim
+                ? expandForAnimation("m", 0, i + 1, (j) => j === i + 1 ? o1 : j === o1.end + 1 ? o2 : readOperand(prog, j, animSeed(), "m"))
+                : [];
             spliced += content.length;
             if (spliced > MAX_EXPANSION) {
                 throw new TileDriveError("expansion limit exceeded");
             }
-            // Drop the two operand tokens and splice the mixed program in
-            // right after the 'm' (which stays in place and is skipped).
+            // The mixed program replaces the "m" and all of its operand tokens
+            // (which the loop then runs).
+            if (anim)
+                captureAnim(i, o2.end - i + 1, content, mixSteps);
             prog.splice(i + 1, o2.end - i, ...content);
+            offset += content.length + 1 - (o2.end - i + 1);
             continue;
         }
         if (ch === "f") {
@@ -2262,6 +2624,7 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i + 1, o2.end - i, ...content);
+            offset += content.length + 1 - (o2.end - i + 1);
             continue;
         }
         if (ch === "|") {
@@ -2279,6 +2642,7 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i + 1, o.end - i, ...content);
+            offset += content.length + 1 - (o.end - i + 1);
             continue;
         }
         if (ch === "/") {
@@ -2297,6 +2661,7 @@ function execute(current, script, set) {
                 throw new TileDriveError("expansion limit exceeded");
             }
             prog.splice(i + 1, o.end - i, ...content);
+            offset += content.length + 1 - (o.end - i + 1);
             continue;
         }
         if (ch === "s") {
@@ -2381,10 +2746,12 @@ function execute(current, script, set) {
                     const end = findBlockEnd(prog, j);
                     return { chars: prog.slice(j + 1, end), end };
                 }
-                if (t !== undefined && t >= "A" && t <= "Z") {
-                    return { chars: bank[t.charCodeAt(0) - 65].split(""), end: j };
+                // A bank operand: a letter in either case or a digit (see bankSlot).
+                const slot = bankSlot(t);
+                if (slot >= 0) {
+                    return { chars: bank[slot].split(""), end: j };
                 }
-                throw new TileDriveError("'?' must be followed by two banks (A-Z or [blocks])");
+                throw new TileDriveError("'?' must be followed by two banks (letters, digits or [blocks])");
             };
             const o1 = readBank(i + 1);
             const o2 = readBank(o1.end + 1);
@@ -2393,16 +2760,21 @@ function execute(current, script, set) {
             if (spliced > MAX_EXPANSION) {
                 throw new TileDriveError("expansion limit exceeded");
             }
+            // The chosen bank replaces the "?" and ALL of its operand tokens. (The
+            // second bank is one token wide or a [block]; consuming it whole keeps
+            // a mixed-width pair from leaving a stray bank to run.)
             prog.splice(i + 1, o2.end - i, ...chosen);
+            offset += chosen.length + 1 - (o2.end - i + 1);
             continue;
         }
         if (ch === "x") {
             flushRotate();
-            const letter = prog[++i];
-            if (letter === undefined || letter < "A" || letter > "Z") {
-                throw new TileDriveError("'x' must be followed by a bank letter A-Z");
+            const slot = bankSlot(prog[i + 1]);
+            if (slot < 0) {
+                throw new TileDriveError("'x' must be followed by a bank (a letter or a digit)");
             }
-            bank[letter.charCodeAt(0) - 65] = history;
+            i++;
+            bank[slot] = history;
             for (const poly of set.list()) {
                 updates.push({ kind: "remove", polygon: poly });
                 set.remove(poly.id);
@@ -2490,7 +2862,13 @@ function execute(current, script, set) {
             cur = grown;
     }
     flushRotate();
-    return { current: cur, updates, history };
+    if (!anim)
+        return { current: cur, updates, history };
+    // Every descriptor's `program` is the original script; `at`/`text` locate
+    // the expansion within it (normalised: "," and "." became "<", ">").
+    for (const a of anim)
+        a.program = script;
+    return { current: cur, updates, history, animations: anim };
 }
 /**
  * Reverse a list of updates from execute(), restoring the set's prior
@@ -2704,6 +3082,9 @@ globalThis.TDAI = {
     toSVG,
     TileDriveError,
     SIDES_BY_INSTRUCTION,
+    splitChunks,
+    mixChunkList,
+    expandForAnimation,
     bank,
     resetBank,
   };
