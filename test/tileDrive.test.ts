@@ -572,6 +572,92 @@ describe("bank: v and x instructions", () => {
     assert.equal(bank[1], "4o5b4o5b4o5b4o5b4o5b");
   });
 
+  it("a [block] copy keeps its brackets, so a branch inside it runs per copy", () => {
+    resetBank();
+    // "+4[6{>444}]": the branch opens and closes within each copy, so the
+    // text is four balanced copies rather than one long open branch.
+    execute(defaultCurrent(G), "+4[6{>444}]xA", new PolygonSet(G));
+    assert.equal(bank[0], "6{>444}6{>444}6{>444}6{>444}");
+    // The same text stored and replayed through a bank behaves identically.
+    resetBank();
+    execute(defaultCurrent(G), "sA[+4[6{>444}]] vA xB", new PolygonSet(G));
+    assert.equal(bank[1], "6{>444}6{>444}6{>444}6{>444}");
+    // A copy that itself contains a polygon: the branch closes within each
+    // copy, so the stored history repeats "4p{6o}" twice with no brackets.
+    resetBank();
+    execute(defaultCurrent(G), "+2[4p{6o}]xA", new PolygonSet(G));
+    assert.equal(bank[0], "4p{6o}4p{6o}");
+  });
+
+  it("unbalanced braces in a +N[block] program are rejected", () => {
+    resetBank();
+    // The script's braces are checked up front, before any "+" expansion, so
+    // a program whose braces do not balance as a whole throws.
+    assert.throws(
+      () => execute(defaultCurrent(G), "+2[6{]", new PolygonSet(G)),
+      TileDriveError,
+    );
+    assert.throws(
+      () => execute(defaultCurrent(G), "+2[6}]", new PolygonSet(G)),
+      TileDriveError,
+    );
+    assert.throws(() => execute(defaultCurrent(G), "+2[6{]4o", new PolygonSet(G)), TileDriveError);
+    assert.throws(() => execute(defaultCurrent(G), "+2[6}4o]", new PolygonSet(G)), TileDriveError);
+  });
+
+  it("mixChunkList counts +N[...] as the program it runs, not its brackets", () => {
+    // The "+" and its count are one instruction: "4" after "+4" is a repeat
+    // count, not a polygon, and the block is what runs (so its chunks are the
+    // chunk list, with the "[" / "]" riding on the first and last of them).
+    assert.deepEqual(mixChunkList("+4[6{>444}]"), ["+4[6{>", "4", "4", "4}]"]);
+    assert.deepEqual(mixChunkList("+2[4o]"), ["+2[4o]"]);
+    assert.deepEqual(mixChunkList("+4[4p{<+3[4o]}]"), ["+4[4p{<+3[4o]}]"]);
+    // A "+NB" bank operand keeps its text; the bank itself is chunked when
+    // it is replayed, so this is one chunk.
+    assert.deepEqual(mixChunkList("+3A"), ["+3A"]);
+    // A digit bank operand ("+34" repeats bank 4) is part of the instruction,
+    // not a polygon: it must not be split off as a chunk of its own.
+    assert.deepEqual(mixChunkList("5p+34"), ["5p+34"]);
+    assert.equal(mixChunks(mixChunkList("5p+34"), mixChunkList("6i")), "6i5p+34");
+    // A "+N[...]" chunk begins with "+", not a polygon, so it rides on the
+    // chunk before it (as any prefix starting with an instruction does).
+    assert.deepEqual(mixChunkList("4o+2[3i]"), ["4o+2[3i]"]);
+    // Plain polygon programs are untouched.
+    assert.deepEqual(mixChunkList("5p5p5p"), ["5p", "5p", "5p"]);
+  });
+
+  it("a repeated [block] leaves the animation's original index intact", () => {
+    resetBank();
+    // The descriptors locate their instruction in the script as written. A
+    // repeated block inserts extra brackets, so the offset must grow by more
+    // than the bare copies; if it does not, the "m" that follows points into
+    // the earlier expansion instead of at itself. A copy with more than one
+    // token is the case that catches a count which forgets the brackets the
+    // copy's own "[" handling accounts for.
+    const cases = [
+      "sB[4o] +4[6{>444}] m[4o][3i]",
+      "+4[6{>444}] m[4o][3i]",
+      "+2[4o5b] m[4o][3i]",
+      "+3[44>4] m[4o][3i]",
+      "sB[+4[6{>444}]] vB m[4o][3i]",
+      "m[4o][3i]",
+    ];
+    for (const script of cases) {
+      const r = execute(defaultCurrent(G), script, new PolygonSet(G), { animate: true });
+      const m = r.animations!.at(-1)!;
+      assert.equal(
+        m.program.slice(m.at, m.at + m.width),
+        "m[4o][3i]",
+        "descriptor points at the instruction itself: " + script,
+      );
+    }
+    // A "+NB" bank operand: its copies are spliced whole, so the "m" after it
+    // must still be found.
+    const v = execute(defaultCurrent(G), "sA[4o] vA vA m[4o][3i]", new PolygonSet(G), { animate: true });
+    const m3 = v.animations!.at(-1)!;
+    assert.equal(m3.program.slice(m3.at, m3.at + m3.width), "m[4o][3i]");
+  });
+
   it("the self-growing bank example", () => {
     resetBank();
     const set = new PolygonSet(G);
@@ -732,61 +818,81 @@ describe("chunk glue: the : instruction", () => {
     assert.equal(bank[0], "5:5"); // colon survives into the bank
   });
 
-  it("a :{ branch forks the mix, which resumes after the }", () => {
-    // A = "5p:{6b}7o": the branch 6b pairs from the point the forking chunk
+  it("a { branch forks the mix, which resumes after the }", () => {
+    // A = "5p{6b}7o": the branch 6b pairs from the point the forking chunk
     // reached (after 5p took 4:4), then 7o pairs afresh with 4:4.
     assert.equal(
-      mixChunks(mixChunkList("5p:{6b}7o"), mixChunkList("4:4")),
-      "4:45p:{4:46b}4:47o",
+      mixChunks(mixChunkList("5p{6b}7o"), mixChunkList("4:4")),
+      "4:45p{4:46b}4:47o",
     );
     // A branch with two chunks: both pair from the parent's point.
     assert.equal(
-      mixChunks(mixChunkList("5p:{6b7o}8i"), mixChunkList("4:4")),
-      "4:45p:{4:46b4:47o}4:48i",
+      mixChunks(mixChunkList("5p{6b7o}8i"), mixChunkList("4:4")),
+      "4:45p{4:46b4:47o}4:48i",
     );
     // Nested branches fork again from each parent's point.
     assert.equal(
-      mixChunks(mixChunkList("5p:{6b:{7o8l}}9p"), mixChunkList("4:4")),
-      "4:45p:{4:46b:{4:47o4:48l}}4:49p",
+      mixChunks(mixChunkList("5p{6b{7o8l}}9p"), mixChunkList("4:4")),
+      "4:45p{4:46b{4:47o4:48l}}4:49p",
     );
   });
 
-  it("a branch glued into a chunk keeps that chunk whole", () => {
-    // ":{" ends the glue at the branch's first polygon, so 5p:{6b is one
-    // chunk; the mix pairs it once.
-    assert.deepEqual(mixChunkList("5p:{6b}"), ["5p:{6b}"]);
-    assert.equal(mixChunks(mixChunkList("5p:{6b}"), mixChunkList("4o")), "4o5p:{4o6b}");
+  it("a branch's copy continues the secondary from the fork cursor", () => {
+    // Three secondary chunks: the branch takes 3g, and after "}" the parent
+    // resumes the same position, taking 3g again.
+    assert.equal(
+      mixChunks(mixChunkList("5p{6b}7o"), mixChunkList("3r3g3b")),
+      "3r5p{3g6b}3g7o",
+    );
   });
 
-  it("an unglued { forks from its own chunk, body and all", () => {
-    // The unglued "{" starts a chunk of its own, so the chunk before it is
-    // what takes the first secondary; the branch that follows forks from
-    // that point and its body pairs on. The "{" itself rides on the chunk
-    // before it (it begins no polygon), so that chunk still counts once.
+  it("chunks only begin at a polygon; braces and leading runs ride", () => {
+    // A leading run of non-polygon instructions attaches to the first chunk.
+    assert.deepEqual(mixChunkList(">4o"), [">4o"]);
+    assert.deepEqual(mixChunkList("{5p}4o"), ["{5p}", "4o"]);
+    // Neither "{" nor "}" starts a chunk.
     assert.deepEqual(mixChunkList("5p{6b7o}8i"), ["5p{", "6b", "7o}", "8i"]);
     assert.equal(
       mixChunks(mixChunkList("5p{6b7o}8i"), mixChunkList("4:4")),
       "4:45p{4:46b4:47o}4:48i",
     );
+    // The user's example: 5p{> and 6b}>r are the chunks that hold the braces.
+    assert.equal(
+      mixChunks(mixChunkList("5p{>6b}>r4"), mixChunkList("08")),
+      "05p{>86b}>r84",
+    );
+  });
+
+  it("a : is ignored unless a polygon follows it", () => {
+    // "5:k>4": the ":" is followed by a colour, not a polygon, so it glues
+    // nothing and 4 starts a new chunk.
+    assert.deepEqual(mixChunkList("5:k>4"), ["5:k>", "4"]);
+    // "5p:{6b}": same for ":{" — the ":" is ignored, "{" rides on 5p, and
+    // 6b starts a new chunk.
+    assert.deepEqual(mixChunkList("5p:{6b}"), ["5p:{", "6b}"]);
+    assert.equal(
+      mixChunks(mixChunkList("5p:{6b}"), mixChunkList("4o")),
+      "4o5p:{4o6b}",
+    );
   });
 
   it("a secondary branch is closed before the primary's }", () => {
-    // The secondary 4:{3g opens a brace its next chunk (4h}) closes, so the
-    // chunking keeps it balanced across the pair.
+    // The secondary 4:{3g opens a brace that is still open when the primary
+    // closes its branch, so the repair closes it first.
     assert.equal(
-      mixChunks(mixChunkList("5p:{6b}"), mixChunkList("4:{3g4h}")),
-      "4:{3g5p:{4h}6b}",
+      mixChunks(mixChunkList("5p{6b}"), mixChunkList("4:{3g4h}")),
+      "4:{5p{3g6b}}",
     );
-    // 4{5 opens a brace that never closes: the repair closes it at the
-    // primary's "}", so the primary's own "}" still pops its frame.
+    // The secondary 4{ opens a brace that its taken chunks never close, so
+    // the repair inserts a "}" just ahead of the primary's "}".
     assert.equal(
-      mixChunks(mixChunkList("5p:{6b}"), mixChunkList("4{5}")),
-      "4{5p:{5}6b}",
+      mixChunks(mixChunkList("5p{6b}"), mixChunkList("4{56}")),
+      "4{5p{56b}}",
     );
   });
 
   it("unbalanced braces in a mix operand throw", () => {
-    assert.throws(() => mixChunks(["5p:{6b"], ["4o"]), TileDriveError);
+    assert.throws(() => mixChunks(["5p{6b"], ["4o"]), TileDriveError);
     assert.throws(() => mixChunks(["5p6b}"], ["4o"]), TileDriveError);
     assert.throws(() => mixChunks(["5p"], ["4{5"]), TileDriveError);
     assert.throws(() => mixChunks(["5p"], ["4}5"]), TileDriveError);
@@ -1274,14 +1380,16 @@ describe("expandForAnimation", () => {
       [{ 0: "{4o5b}" }, "+2A"],
       [{ 0: "5p{4o5b}6b" }, "+2A"],
       [{ 0: "5p{4o5b}", 1: "{3r}6b" }, "mAB"],
-      [{ 0: "5p:{6b}7o", 1: "4:4" }, "mAB"],
-      [{ 0: "5p:{6b7o}8i", 1: "4:4" }, "mAB"],
-      [{ 0: "5p:{6b:{7o8l}}9p", 1: "4:4" }, "mAB"],
-      [{ 0: "5p:{6b}", 1: "4:{3g4i}" }, "mAB"],
+      [{ 0: "5p{6b}7o", 1: "4:4" }, "mAB"],
       [{ 0: "5p{6b7o}8i", 1: "4:4" }, "mAB"],
+      [{ 0: "5p{6b{7o8l}}9p", 1: "4:4" }, "mAB"],
+      [{ 0: "5p{6b}", 1: "4:{3g4i}" }, "mAB"],
+      [{ 0: "5p{>6b}>r4", 1: "08" }, "mAB"],
+      [{ 0: "5p{6b}7o", 1: "3r3g3b" }, "mAB"],
       // A branch opened inside the secondary: the animation must splice the
       // same repaired text the runtime does.
-      [{ 0: "5p:{6b}", 1: "4{5}" }, "mAB"],
+      [{ 0: "5p{6b}", 1: "4{5}" }, "mAB"],
+      [{ 0: "5p{6b}", 1: "4{56}" }, "mAB"],
       [{ 0: "4o5b" }, "+4A"],
     ];
     for (const [banks, script] of cases) {

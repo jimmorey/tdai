@@ -1835,25 +1835,23 @@ function persist(poly, set, updates) {
  *    chunks of bank S (secondary), splicing the result in at the current
  *    position. The mix starts with a chunk of the secondary and ends with
  *    a chunk of the primary: one S chunk, then an R chunk, alternating.
- *    A chunk is one polygon instruction together with the
- *    colour/turn/trail/brace instructions that follow it up to the next
- *    polygon; a new chunk begins whenever a new polygon is introduced,
- *    and a ":" joins the polygons on either side into one composite
- *    chunk. The secondary bank is cyclically replenished from its
- *    original contents whenever it runs out, so a primary of N chunks is
- *    paired with N secondary chunks (2N chunks in all). E.g. bank
- *    A="5p5p5p5p", bank B="4o", "mAB" -> "4o5p4o5p4o5p4o5p". Either
+ *    A chunk begins at a polygon instruction and runs to the next polygon;
+ *    colours, turns, trail toggles, braces and the rest ride on the
+ *    current chunk. A ":" suppresses the chunk start of the polygon right
+ *    after it, gluing the two into one chunk; a ":" not followed by a
+ *    polygon is ignored. The secondary bank is cyclically replenished
+ *    from its original contents whenever it runs out, so a primary of N
+ *    chunks is paired with N secondary chunks (2N chunks in all). E.g.
+ *    bank A="5p5p5p5p", bank B="4o", "mAB" -> "4o5p4o5p4o5p4o5p". Either
  *    operand may instead be an anonymous block: "m[...][...]".
  *
- *    A branch forks the mix the way "{" saves the current polygon's
- *    environment: the secondary position is part of what is saved. The
- *    "{" must be glued with a ":" (":{") so it never splits a chunk, and
- *    the branch's chunks pair with the secondary from the point the
- *    forking chunk had reached; at "}" the primary carries on from its
- *    own position. So with A="5p:{6b}7o", B="4:4", "mAB" ->
- *    "4:45p:{4:46b}4:47o" (6b pairs with 4:4, then 7o pairs afresh).
- *    A secondary chunk that opens a brace the primary does not close is
- *    repaired by closing it before the primary's own "}".
+ *    A branch forks the secondary sequence: "{" saves the current
+ *    secondary position so the branch's chunks pair from that same point,
+ *    and "}" ends the branch and restores it, so the parent carries on
+ *    where it forked. Neither brace starts a chunk. So with A="5p{6b}7o",
+ *    B="4:4", "mAB" -> "4:45p{4:46b}4:47o" (6b pairs with 4:4, then 7o
+ *    pairs afresh). A secondary chunk that opens a brace the primary does
+ *    not close is repaired by closing it before the primary's own "}".
  *  - "fRS": format — re-chunk bank R (primary) using the colon pattern of
  *    bank S (the format). The primary's own ":" markers are stripped and
  *    each of its chunks supplies one polygon slot; bank S is split into
@@ -1886,10 +1884,10 @@ function persist(poly, set, updates) {
  *    true). The test runs nothing; e.g. "?3[3p][y<3r]".
  *  - ":": chunk glue. It has no drawing effect (inert like whitespace) but
  *    is kept in the history, so when a bank is mixed with "m" the ":"
- *    merges the chunk before it with the chunk after it into a single
- *    chunk (e.g. "4o<:5<<i:4r" is one chunk), altering the interleave.
- *    A ":{" glues a branch to the current chunk; that brace is the fork
- *    point, see "mRS".
+ *    suppresses the chunk start of the polygon right after it, merging
+ *    that polygon into the chunk before (e.g. "4o<:5<<i:4r" is one chunk),
+ *    altering the interleave. A ":" not followed by a polygon (as in
+ *    "5:k>4" or "5p:{6b}") is meaningless and ignored.
  *
  * Splicing happens at the current position, so the captured history
  * (what "x" stores) reflects the instructions as they actually ran.
@@ -1952,62 +1950,115 @@ function splitChunks(s) {
     return out;
 }
 /**
- * Split a program into the chunks a "m" mix counts. This is splitChunks,
- * except that a ":" glues the polygon before it to the polygon after it
- * into one composite chunk. Every ":" the language leaves in a program is
- * a glue the user asked for, so for mixing a ":" always joins its two
- * neighbours (splitChunks' own deferred-":" bookkeeping only matters when
- * a program starts with a ":"). For example "4r:6{4o5b}" yields "4r:6{"
- * and "4o" and "5b:3:3}" — each a chunk a 2x2 mix can take. A single
- * program that is one colon-joined run — polygons, braces and ":"
- * only, with no free-standing colour/turn/trail instruction — has no
- * unglued boundary at all, so it is one chunk: "4':4{<:4:4:6}:3:3".
+ * Split a program into the chunks a "m" mix counts. A chunk begins at a
+ * polygon instruction (a digit): colour changes, turns, trail toggles,
+ * braces and the rest ride on the current chunk. A leading run before the
+ * first polygon rides on that first chunk too, and a program with no polygon
+ * at all is one chunk. A ":" suppresses the chunk start of the polygon
+ * immediately after it (whitespace aside) — it glues that polygon to the
+ * chunk before. A ":" not followed by a polygon (as in "5:k>4" or "5p:{6b}")
+ * is meaningless and ignored, so the next polygon starts a new chunk as
+ * usual. An empty program yields no chunks.
  *
- * A ":" also glues the "{" after it (":{"), so a branch stays in the
- * chunk it forks from; the glue ends at the branch's first polygon, so
- * "5p:{6b" is one chunk and a branch that runs on begins a new chunk
- * after it ("5p:{6b", "7o}"), which the mix keeps together (see mixPlan).
+ * A "+N<operand>" is one instruction: the count digit is not a polygon, and
+ * a [block] operand contributes the chunks of the program it holds rather
+ * than its brackets, so "+4[4p{<+3[4o]}]" gives the chunks of "4p{<+3[4o]}"
+ * with the instruction's "[" on the first and its "]" on the last. A "+NB"
+ * bank operand is kept as written; what the bank holds is chunked when the
+ * bank is replayed.
  */
 function mixChunkList(s) {
+    return mixChunkInfos(s).map((c) => c.text);
+}
+function mixChunkInfos(s) {
     const out = [];
-    let cur = null;
-    let glue = false;
-    for (const ch of s) {
+    let cur = "";
+    let hasPoly = false;
+    // A ":" just seen suppresses the chunk start of an immediately following
+    // polygon; any other instruction (whitespace aside) cancels it.
+    let suppress = false;
+    const flush = () => {
+        if (cur !== "")
+            out.push({ text: cur, hasPoly });
+        cur = "";
+        hasPoly = false;
+    };
+    for (let k = 0; k < s.length; k++) {
+        const ch = s[k];
+        if (ch === "+") {
+            let j = k + 1;
+            if (s[j] !== undefined && /[0-9a-z]/i.test(s[j]))
+                j++;
+            if (s[j] === "[") {
+                const end = matchingBracket(s, j);
+                if (end < 0)
+                    throw new TileDriveError("unmatched '[' in mix");
+                const inner = mixChunkInfos(s.slice(j + 1, end));
+                if (inner.length > 0) {
+                    cur += s.slice(k, j + 1) + inner[0].text;
+                    hasPoly = hasPoly || inner[0].hasPoly;
+                    suppress = false;
+                    for (let p = 1; p < inner.length; p++) {
+                        out.push({ text: cur, hasPoly });
+                        cur = inner[p].text;
+                        hasPoly = inner[p].hasPoly;
+                    }
+                    // The block's "]" closes the instruction: it rides on its last
+                    // chunk, the one running when "+N[F]" ends.
+                    cur += "]";
+                }
+                else {
+                    cur += s.slice(k, end + 1);
+                    suppress = false;
+                }
+                k = end;
+                continue;
+            }
+            // A "+NB" bank operand is one character (a letter or a digit) and is
+            // kept as written: consume it too so a digit operand ("+34") is not
+            // re-read as a polygon.
+            if (s[j] !== undefined && /[0-9a-z]/i.test(s[j]))
+                j++;
+            cur += s.slice(k, j);
+            suppress = false;
+            k = j - 1;
+            continue;
+        }
         if (ch === ":") {
-            // A ":" joins the polygon before it to the one after: keep it in the
-            // current chunk and make the next polygon fall into the same chunk.
-            // A "{" after it stays too, so ":{…}" reaches the mix as one chunk
-            // (the branch it forks); any other "{" still starts the next chunk.
-            if (cur === null)
-                cur = "";
             cur += ch;
-            glue = true;
+            suppress = true;
             continue;
         }
-        if (ch === "{") {
-            // A "{" continues the chunk when glued (":{"), and the glue survives
-            // until the branch's first polygon ("…:{6b}" is one chunk). A "{" not
-            // glued is just a boundary like any other instruction: the polygon
-            // after it (or the "}" ending a branch) starts the next chunk.
-            if (cur === null)
-                cur = "";
+        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
             cur += ch;
             continue;
         }
-        if (SIDES_BY_INSTRUCTION[ch] !== undefined && !glue) {
-            if (cur !== null)
-                out.push(cur);
-            cur = null;
+        if (SIDES_BY_INSTRUCTION[ch] !== undefined) {
+            if (!suppress && hasPoly)
+                flush();
+            cur += ch;
+            hasPoly = true;
+            suppress = false;
+            continue;
         }
-        if (cur === null)
-            cur = "";
+        // Every other instruction ({, }, colour, turn, trail, quote) rides on the
+        // current chunk and cancels a pending ":".
         cur += ch;
-        if (SIDES_BY_INSTRUCTION[ch] !== undefined)
-            glue = false;
+        suppress = false;
     }
-    if (cur !== null)
-        out.push(cur);
+    flush();
     return out;
+}
+/** Index of the "]" matching the "[" at `start`, or -1 (depth-aware). */
+function matchingBracket(s, start) {
+    let depth = 0;
+    for (let i = start; i < s.length; i++) {
+        if (s[i] === "[")
+            depth++;
+        else if (s[i] === "]" && --depth === 0)
+            return i;
+    }
+    return -1;
 }
 /** Throws unless every brace in a mix operand finds its partner. */
 function checkBraceBalance(parts) {
@@ -2037,14 +2088,10 @@ function braceDelta(text) {
  * primary chunk, N primary chunks taking N secondary chunks (2N in all),
  * the secondary repeating as it runs out.
  *
- * A "{" forks the mix the way "{" saves the current polygon's environment,
- * with the secondary position as part of that environment: the forking
- * chunk takes its secondary as usual, the branch continues from there, and
- * "}" restores the position, so the next chunk after the branch re-pairs
- * with the chunk the branch's first chunk did. A "{" glued with a ":" (":{")
- * stays in the chunk it forks from; the glue ends at the branch's first
- * polygon. An unglued "{" simply starts a chunk of its own, which forks the
- * same way.
+ * Braces fork the secondary sequence: "{" saves the current secondary
+ * position, so the branch's chunks pair from the same point, and "}" ends
+ * the branch and restores it, so the parent carries on where it forked.
+ * Both braces ride on the chunk that holds them (see mixChunkList).
  *
  * The plan is flat and in splice order: an optional secondary, then primary
  * text. Concatenating it gives exactly what the mix splices.
@@ -2054,56 +2101,24 @@ function mixPlan(primaryText, secondaryText) {
     checkBraceBalance(secs);
     let cursor = 0;
     const take = () => secs.length === 0 ? "" : secs[cursor++ % secs.length];
-    // Interleave a chunk list. A chunk's glued "…:{" forks: the head pairs
-    // here, the branch pairs from the same point, and "}" restores it. A
-    // branch may span chunks, so the branch body is the text between "{" and
-    // its matching "}" across the joined chunks; the chunk list is re-split
-    // from the "}" afterwards.
-    const run = (text) => {
-        const plan = [];
-        let rest = text;
-        while (rest.length > 0) {
-            const at = rest.indexOf(":{");
-            if (at < 0) {
-                const chunk = mixChunkList(rest)[0] ?? "";
-                if (chunk === "")
-                    break;
-                plan.push({ sec: take(), chunk });
-                rest = rest.slice(chunk.length);
-                continue;
-            }
-            // Everything from the forking chunk to its closing "}".
-            const close = matchingBrace(rest, at + 1);
-            if (close < 0)
-                throw new TileDriveError("unmatched '{' in mix");
-            // The chunk(s) before the branch: "…:{" is the last of them.
-            plan.push({ sec: take(), chunk: mixChunkList(rest.slice(0, at + 2)).join("") });
-            const resume = cursor;
-            plan.push(...run(rest.slice(at + 2, close)));
-            plan.push({ sec: "", chunk: "}" });
-            cursor = resume;
-            rest = rest.slice(close + 1);
-            // The rest of the chunk that held "}" pairs afresh.
-            const after = mixChunkList(rest)[0] ?? "";
-            if (after !== "" && !after.includes(":{")) {
-                plan.push({ sec: take(), chunk: after });
-                rest = rest.slice(after.length);
+    const stack = [];
+    const plan = [];
+    for (const chunk of mixChunkList(primaryText)) {
+        const sec = take();
+        for (const ch of chunk) {
+            if (ch === "{")
+                stack.push(cursor);
+            else if (ch === "}") {
+                if (stack.length === 0)
+                    throw new TileDriveError("unmatched '}' in mix");
+                cursor = stack.pop();
             }
         }
-        return plan;
-    };
-    return run(primaryText);
-}
-/** Index of the "}" closing the "{" at `start`, or -1 if it never closes. */
-function matchingBrace(text, start) {
-    let depth = 0;
-    for (let i = start; i < text.length; i++) {
-        if (text[i] === "{")
-            depth++;
-        else if (text[i] === "}" && --depth === 0)
-            return i;
+        plan.push({ sec, chunk });
     }
-    return -1;
+    if (stack.length > 0)
+        throw new TileDriveError("unmatched '{' in mix");
+    return plan;
 }
 /**
  * Interleave the primary bank's chunks with the secondary bank's chunks:
@@ -2130,16 +2145,17 @@ function mixChunks(primary, secondary) {
 /**
  * The mix as an ordered list of splice runs: an optional secondary chunk,
  * then primary text, with the secondary-side brace repairs already applied.
- * A run whose `chunk` is the branch-closing "}" is where a secondary branch
- * that is still open gets closed, just ahead of it. The animation and the
- * splice both walk this list, so what the animation reveals is exactly what
- * mixChunks splices.
+ * A secondary brace still open where the primary closes a branch is closed
+ * first (just ahead of the primary's "}"), so the primary's "}" pops the
+ * primary's saved frame; any left open at the very end are closed there.
+ * The animation and the splice both walk this list, so what the animation
+ * reveals is exactly what mixChunks splices.
  */
 function mixParts(primaryText, secondaryText) {
     const parts = mixPlan(primaryText, secondaryText);
-    // Brace depth contributed by the secondary alone, since the last primary
-    // brace. If it is still open when the primary closes its branch, the
-    // secondary's frame is on top of the primary's: close it first so the
+    // Brace depth contributed by the secondary alone since the last primary
+    // "}" reset it. If it is still open when the primary closes its branch,
+    // the secondary's frame is on top of the primary's: close it first so the
     // primary's "}" pops the primary's saved state.
     let secDepth = 0;
     const runs = [];
@@ -2147,15 +2163,15 @@ function mixParts(primaryText, secondaryText) {
         secDepth += braceDelta(part.sec);
         if (secDepth < 0)
             throw new TileDriveError("unmatched '}' in mix");
-        let chunk = part.chunk;
-        // A secondary branch still open where the primary closes its own is
-        // closed first: the repair rides on that "}" so the primary's brace
-        // pops its own saved frame. This is the only place repair happens; a
-        // secondary ":{ that opens after an earlier secondary branch stays
-        // nested inside it and is closed along with it.
-        if (chunk === "}" && secDepth > 0) {
-            chunk = "}".repeat(secDepth + 1);
-            secDepth = 0;
+        let chunk = "";
+        for (const ch of part.chunk) {
+            if (ch === "}") {
+                if (secDepth > 0) {
+                    chunk += "}".repeat(secDepth);
+                    secDepth = 0;
+                }
+            }
+            chunk += ch;
         }
         runs.push({ sec: part.sec, chunk });
     }
@@ -2301,11 +2317,10 @@ function backUpInstructions(text) {
  *    is deliberately NOT chunked: "+5A" with A="4o5b" is five steps of
  *    "4o5b", and "+4A" with A="4" is four steps of "4". A count of 0 (or
  *    an unreadable one) yields one empty step.
- *  - "m<W1><W2>": one step per compartment of the mix plan: a chunk of W2,
- *    then one of W1, and so on, plus one step per brace or branch that
- *    forks the mix (see mixPlan). Chunks are grouped by colons (see
- *    mixChunkList), so a two-chunk source is never split finer than its
- *    colons allow, and the steps join back to exactly what mixChunks splices.
+ *  - "m<W1><W2>": one step per splice run of the mix (see mixParts): a chunk
+ *    of W2, then one of W1, and so on. A chunk begins at a polygon and
+ *    carries its braces, so a fork and its closing "}" ride on the chunks
+ *    that hold them; the steps join back to exactly what mixChunks splices.
  *
  * `start` is the "+" count's base-36 value (ignored for "m"); `end` is the
  * index of the first operand and `readOperand(j)` returns the operand at j
@@ -2325,16 +2340,15 @@ function expandForAnimation(cmd, start, end, readOperand) {
             out.push({ text: op1.text, from });
         return out;
     }
-    // "m": one step per compartment of the mix plan (see mixPlan): a
-    // secondary chunk before each primary chunk, and a step of its own for
-    // each brace and branch that forks the mix. Colons group a program's
-    // polygons together for the mix (see mixChunkList). A branch's closing
-    // "}" rides on its last chunk, so a step before it ends inside an open
-    // branch; whatever draws a partial mix closes those for the frame.
+    // "m": one step per splice run of the mix (see mixParts): a secondary
+    // chunk before each primary chunk. A chunk begins at a polygon and carries
+    // its braces, so a branch's "{" and "}" ride on the chunks that hold them;
+    // a step can still end inside an open branch, and whatever draws a partial
+    // mix closes those for the frame.
     const op2 = readOperand(op1.end + 1);
     if (op1.text === "" && op2.text === "")
         return [{ text: "", from: "" }];
-    const plan = mixPlan(op1.text, op2.text);
+    const plan = mixParts(op1.text, op2.text);
     const out = [];
     for (const part of plan) {
         if (part.sec !== "")
@@ -2568,9 +2582,15 @@ function execute(current, script, set, opts = {}) {
             const copies = [];
             for (let r = 0; r < reps; r++)
                 copies.push(...content);
+            // `offset` maps a live index back to the original script (see
+            // originalIndex). A [block] operand's "[" and "]" are spliced away
+            // here, and a bank operand's copies are inserted after it; either way
+            // only this step's own change to the live array belongs here, so
+            // measure it: a fixed formula for the nested case is easy to get wrong
+            // (see the repeated-block test).
+            const before = prog.length;
             if (anim)
                 captureAnim(plusAt, width, copies, plusSteps);
-            // The instruction's whole text (operator, count, operand) is in the
             if (target === "[") {
                 prog.splice(opStart, opEnd - opStart + 1, ...copies);
                 i = opStart - 1; // continue just before the copies
@@ -2578,7 +2598,7 @@ function execute(current, script, set, opts = {}) {
             else {
                 prog.splice(opEnd + 1, 0, ...copies);
             }
-            offset += copies.length + 1 - width;
+            offset += prog.length - before;
             continue;
         }
         if (ch === "m") {

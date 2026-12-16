@@ -2025,22 +2025,22 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     assert.ok(!code(p).includes("m"));
   });
 
-  it("a :{ branch animates as its own steps, ending balanced", () => {
+  it("a { branch animates as chunk steps, ending balanced", () => {
     const p = mountPage();
     const g = globalThis as any;
-    g.TDAI.bank[0] = "5p:{6b7o}8i";
+    g.TDAI.bank[0] = "5p{6b7o}8i";
     g.TDAI.bank[1] = "4:4";
     p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
-    // 4:4, 5p:{, 4:4, 6b, 4:4, 7o, }, 4:4, 8i
-    assert.equal(g.TilePaint.animTotal, 9, "four secondary chunks plus the brace steps");
+    // 4:4, 5p{, 4:4, 6b, 4:4, 7o}, 4:4, 8i — braces ride on their chunks.
+    assert.equal(g.TilePaint.animTotal, 8, "four secondary chunks and four primary chunks");
     assert.equal(g.TilePaint.visibleCode, "4:4", "first chunk from B");
     g.TilePaint.animTick();
-    assert.equal(g.TilePaint.visibleCode, "4:45p:{", "the forking chunk ends at its :{");
+    assert.equal(g.TilePaint.visibleCode, "4:45p{", "the chunk holding the fork");
     g.TilePaint.animTick();
-    assert.equal(g.TilePaint.visibleCode, "4:45p:{4:4", "then the branch's first secondary");
+    assert.equal(g.TilePaint.visibleCode, "4:45p{4:4", "then the branch's first secondary");
     for (let k = 0; k < 20 && g.TilePaint.animating; k++) g.TilePaint.animTick();
     assert.equal(g.TilePaint.animating, false);
-    assert.equal(code(p), "4:45p:{4:46b4:47o}4:48i", "the whole mix, branch balanced");
+    assert.equal(code(p), "4:45p{4:46b4:47o}4:48i", "the whole mix, branch balanced");
   });
 
   // A fresh page's tiles for exactly this text, drawn once with no animation
@@ -2117,13 +2117,13 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
     }
   });
 
-  it("a mix ending inside a branch nested and glued draws its frames", () => {
+  it("a mix ending inside a nested branch draws its frames", () => {
     const p = mountPage();
     const g = globalThis as any;
-    g.TDAI.bank[0] = "5p:{6b:{7o8l}}9p";
+    g.TDAI.bank[0] = "5p{6b{7o8l}}9p";
     g.TDAI.bank[1] = "4:4";
     p.key("m"); p.key("A", "KeyA"); p.key("B", "KeyB");
-    const full = "4:45p:{4:46b:{4:47o4:48l}}4:49p";
+    const full = "4:45p{4:46b{4:47o4:48l}}4:49p";
 
     // Pass one: the mix's own frames, one plan chunk at a time; each must
     // draw and be a prefix of the whole mix.
@@ -2135,14 +2135,19 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
       const shown = g.TilePaint.visibleCode;
       assert.equal(p.error(), null, "frame draws: " + shown);
       assert.equal(shown, full.slice(0, shown.length), "each frame is a prefix of the mix");
-      if (shown.includes("{") && !shown.endsWith("}")) openFrames++;
+      let depth = 0;
+      for (const ch of shown) {
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+      }
+      if (depth > 0) openFrames++;
       seen.push(shown);
       done.push(p.tiles().map((t) => `${t.n}:${t.colour}`));
       g.TilePaint.animTick();
     }
     assert.equal(g.TilePaint.animating, false, "every step ran");
-    assert.equal(frames, 12, "twelve frames");
-    assert.equal(openFrames, 9, "nine frames ended inside an open branch");
+    assert.equal(frames, 10, "ten frames");
+    assert.equal(openFrames, 6, "six frames ended inside an open branch");
     assert.equal(code(p), full, "the whole mix, branch balanced");
 
     // Pass two: each frame is what its text draws at rest with the open

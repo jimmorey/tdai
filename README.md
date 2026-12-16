@@ -244,12 +244,12 @@ them exactly (ids, directions and colours included).
 | `vA`–`vZ` | execute the program stored in bank slot A–Z inline. Any bank operand below is one character: a letter (either case — `a` is bank A) or a digit naming the bank by number (`v1`, `m45`; in an operand slot a digit can only be a bank) |
 | `xA`–`xZ` | erase the PolygonSet (as reversible removals), store the instruction history that produced its contents into bank slot A–Z, and reset the current polygon to a fresh copy of the initial one (the empty polygon centered on (0,0)) |
 | `[...]` | anonymous bank: the enclosed program is spliced in and executed once |
-| `+`N + target | repeat-target: `N` is a base-36 count (`0`–`9`, `a`=10 .. `z`=35); the target is a bank operand or a `[block]`. `+7A` appends bank A seven times; `+5[4o5b]` splices `4o5b` five times. With `{ animate: true }` it reveals one whole copy per step (repetition is not chunked) (see [Animating `+` and `m`](#animating--and-m)) |
-| `mRS` | mix: interleave the **chunks** of bank R (primary) with those of bank S (secondary), splicing the result in at the current position. The mix **starts with a chunk of S and ends with a chunk of R**: one S chunk, then an R chunk, alternating. A chunk is one polygon instruction plus the colour/turn/trail/brace instructions up to the next polygon (a new chunk begins when a new polygon is introduced; a `:` joins the polygons either side of it into one chunk). The secondary bank is cyclically replenished when it runs out, so R's N chunks give exactly 2N chunks (N S chunks and N R chunks). Either operand may be a `[block]`. E.g. `A="5p5p5p5p"`, `B="4o"`, `mAB` → `4o5p4o5p4o5p4o5p`. **Braces fork the mix:** a `:{` (a branch glued to the current chunk) pairs the branch's chunks with the secondary from the point the forking chunk reached, and at `}` the next chunk pairs afresh — with `A="5p:{6b}7o"`, `B="4:4"`, `mAB` → `4:45p:{4:46b}4:47o`. A branch may run across chunks (`5p:{6b7o}8i` against `4:4` gives `4:45p:{4:46b4:47o}4:48i`). A `:{` keeps the branch in the chunk it forks from; an unglued `{` only starts a chunk of its own (so it forks from a different point), e.g. `5p{6b}7o` gives `4:45p{4:46b}4:47o`. A secondary chunk that opens a brace the primary does not close is repaired by closing it first, so the primary's own `}` still pops its frame. With `{ animate: true }` the chunks alternate B, A, B, A, ... one per step, ending on A |
+| `+`N + target | repeat-target: `N` is a base-36 count (`0`–`9`, `a`=10 .. `z`=35); the target is a bank operand or a `[block]`. `+7A` appends bank A seven times; `+5[4o5b]` splices `4o5b` five times. A branch inside a repeated `[block]` is balanced per copy, whether the block is written out (`+4[6{>444}]`) or replayed from a bank (`sA[+4[6{>444}]] vA`): both give `6{>444}6{>444}6{>444}6{>444}`. With `{ animate: true }` it reveals one whole copy per step (repetition is not chunked) (see [Animating `+` and `m`](#animating--and-m)) |
+| `mRS` | mix: interleave the **chunks** of bank R (primary) with those of bank S (secondary), splicing the result in at the current position. The mix **starts with a chunk of S and ends with a chunk of R**: one S chunk, then an R chunk, alternating. A chunk begins at a polygon instruction and runs to the next polygon: colours, turns, trail, braces and the rest ride on the current chunk (a leading run rides on the first chunk, and a `+`N`[block]` contributes the chunks of the program it holds — its count is not a polygon, and its `[` and `]` ride on the first and last of those chunks). A `:` suppresses the chunk start of the polygon right after it, gluing the two into one chunk; a `:` not followed by a polygon (as in `5:k>4` or `5p:{6b}`) is ignored. The secondary bank is cyclically replenished when it runs out, so R's N chunks give exactly 2N chunks (N S chunks and N R chunks). Either operand may be a `[block]`. E.g. `A="5p5p5p5p"`, `B="4o"`, `mAB` → `4o5p4o5p4o5p4o5p`. **Braces fork the secondary:** `{` forks the current sequence of secondary chunks so the branch's chunks pair from the same point, and `}` ends the branch, discarding the branch's copy so the parent continues where it forked — with `A="5p{6b}7o"`, `B="4:4"`, `mAB` → `4:45p{4:46b}4:47o`. A branch may run across chunks (`5p{6b7o}8i` against `4:4` gives `4:45p{4:46b4:47o}4:48i`), and neither brace starts a new chunk. A secondary chunk that opens a brace the primary does not close is repaired by closing it first, so the primary's own `}` still pops its frame. With `{ animate: true }` the chunks alternate B, A, B, A, ... one per step, ending on A |
 | `fRS` | format: re-chunk bank R (primary) using the colon pattern of bank S (the format). The primary's `:` markers are stripped and each of its chunks supplies one polygon slot; bank S is split into format units (honouring its colons) which cycle to set how many slots each group holds and where `:` goes. The primary dictates the output length; the format repeats when it runs out. Operands may be `[blocks]`. E.g. `f[+a[5]][3:3]` → `5:55:55:55:55:5` |
 | `\|R` | mirror: execute the mirror of bank R (clockwise ↔ counter-clockwise), like `vR` but reflected. Every `<`/`>` is swapped and each odd-sided digit gains a compensating `<` (correcting the right-leaning default direction); the trailing pairs cancel as usual. Operand may be a `[block]`. E.g. `A="46>46<"`, `\|A` → `46<46>`; `A="454>5<"` → `45<4<5` |
 | `/R` | backup: execute the reverse of bank R (walk the path back to its start). The polygon chunks are emitted in reverse order with every `<`/`>` swapped and a compensating `<` after each odd-sided digit. Chunks are as for `m`, so a `:`-joined run stays glued and its polygons are backed up within it (`3i:4` → `4:3<i`). Operand may be a `[block]`. E.g. `/[44>44>4<46<4]` → `46>44>4<44<4`; `/A 2> vA 2>` always returns the current to the origin line |
-| `:` | chunk glue: no drawing effect (inert like whitespace) but kept in the history, so a later `m` merges the chunk before it with the chunk after it into one chunk (several may be joined, e.g. `4o<:5<<i:4r` is one chunk), altering the interleave. E.g. `m[5>r:5p5i<:5r][4o]` → `5>r:5p4o5i<:5r4o`. A `:{` glues a **branch** to the current chunk — that brace is where the mix forks (see `mRS`) |
+| `:` | chunk glue: no drawing effect (inert like whitespace) but kept in the history, so a later `m` suppresses the chunk start of the polygon right after it and merges that polygon into the chunk before (several may be joined, e.g. `4o<:5<<i:4r` is one chunk), altering the interleave. E.g. `m[5>r:5p5i<:5r][4o]` → `4o5>r:5p4o5i<:5r`. A `:` not followed by a polygon (e.g. `5:k>4` or `5p:{6b}`) is meaningless and ignored |
 | `sL[TEXT]` | store: write `TEXT` verbatim into bank slot L (replacing it) without running anything — the current polygon, the set and the history are untouched. The text is the raw contents of the following `[...]` block, which must have balanced `[]` and `{}`. E.g. `sA[+5[5<5>i]]` sets bank A to `+5[5<5>i]` |
 | `?TEST B1 B2` | conditional: evaluate `TEST` against the current state, then splice in bank `B1` (true) or `B2` (false); each bank is a letter `A-Z` or a `[block]`. `TEST` is a digit (not `2`) → true when that many-gon grown on the active edge would **not** collide with the set; `t` → true when the current polygon is leaving a trail; a colour → true when some **other** polygon of that colour overlaps the current polygon (the empty polygon is never true). The test runs nothing. E.g. `?3[3p][y<3r]` |
 
@@ -331,19 +331,18 @@ the program the instruction contributes into animation steps:
 - `m` (mix) is chunked: one step per chunk of the interleaved output,
   `B`'s first chunk, `A`'s first chunk, `B`'s next, ... until the mix is
   finished — it starts with a chunk of the second operand `B` and ends
-  with a chunk of `A`. A chunk is one polygon plus its trailing
-  colour/turn/trail/brace instructions, and a `:` joins the polygons
-  either side of it into one chunk — so a bank like `4r:6{4o5b:3:3}` mixes
-  as three chunks. With D = the ten squares from `+a[5] > xD` (ten
-  chunks) and C = one colon-joined run such as `4':4{,:4:4:6}:3:3 > xC`
-  (one chunk), `mDC` is 20 steps: ten D chunks and ten C chunks.
-  Branches animate the same way: the `:{` of a fork and the `}` that
-  closes it are steps of their own, so `5p:{6b7o}8i` against `4:4` reveals
-  `4:4`, `5p:{`, `4:4`, `6b`, `4:4`, `7o`, `}`, `4:4`, `8i`. A branch's
-  closing `}` rides on its last chunk, so the steps before it end inside an
-  open branch; a player drawing a partial mix draws it with those branches
-  closed (TilePaint does), so the figure grows step by step instead of
-  appearing only at the end.
+  with a chunk of `A`. A chunk begins at a polygon and carries its
+  colour/turn/trail/brace instructions up to the next polygon, and a `:`
+  suppresses the next polygon's chunk start — so a bank like
+  `4r:6{4o5b:3:3}` mixes as three chunks. With D = the ten squares from
+  `+a[5] > xD` (ten chunks) and C = one colon-joined run such as
+  `4':4{,:4:4:6}:3:3 > xC` (one chunk), `mDC` is 20 steps: ten D chunks
+  and ten C chunks. Braces ride on their chunks and fork the mix: with
+  `5p{6b7o}8i` against `4:4` the steps are `4:4`, `5p{`, `4:4`, `6b`,
+  `4:4`, `7o}`, `4:4`, `8i`. A step can end inside an open branch (the
+  closing `}` comes with a later chunk); a player drawing a partial mix
+  draws it with those branches closed (TilePaint does), so the figure
+  grows step by step instead of appearing only at the end.
 
 Nothing about the executed result changes.
 
@@ -468,8 +467,8 @@ The bank commands **`+` (repeat) and `m` (mix)** are animated: the program
 they contribute is added to the code one step at a time — a whole copy of
 the bank per step for `+5A` (so `+5A` always has five steps, however many
 polygons `A` holds), and one chunk from B then one from A, alternating
-from B and ending on A, for `mAB` (a `:` joins the polygons around it into
-a single chunk, and a `:{` forks the mix at that branch) — with each new
+from B and ending on A, for `mAB` (a `:` suppresses the chunk start of the
+polygon after it, and a `{` forks the mix at that branch) — with each new
 step drawn on the canvas as it appears. A branch revealed so far is closed
 for the drawing only (its `}` comes with a later step), so a mix that forks
 grows frame by frame instead of showing only at the end; a frame that is
