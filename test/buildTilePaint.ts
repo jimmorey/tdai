@@ -31,6 +31,8 @@
  *    caret between them, ready for the next polygon to grow inside the
  *    branch. An empty "{}" is only removed when the caret is not between
  *    its brackets (e.g. the caret was moved away without filling it).
+ *  - The "z" button/key undoes the last interactive code edit, using a
+ *    stack of up to 30 previous token/caret snapshots.
  *  - The code panel indents by brace nesting, wraps long lines, and moves
  *    the caret up/down/left/right like a text editor.
  *  - The caret position is mirrored on the canvas as a highlighted
@@ -540,6 +542,28 @@ const pageBodyRest = `
   // the fit is still an empty "{}" and the caret is not between the
   // brackets. While the caret is between them the pair stays.
   let pendingBranch = null; // { open: index of "{" } while the pair is empty
+
+  // Undo stack: snapshots of the code instructions before each interactive
+  // edit (typing, deleting, pasting, bank results, canvas drags). Capped at
+  // 30 states. Expert runs are not tracked and clear the stack.
+  const UNDO_LIMIT = 30;
+  const undoStack = [];
+  function pushUndo() {
+    undoStack.push({
+      tokens: tokens.slice(),
+      cursor,
+      pendingBranch: pendingBranch ? { open: pendingBranch.open } : null,
+    });
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  }
+  function undoLast() {
+    const snap = undoStack.pop();
+    if (!snap) return;
+    tokens = snap.tokens.slice();
+    cursor = Math.max(0, Math.min(tokens.length, snap.cursor));
+    pendingBranch = snap.pendingBranch;
+    refresh();
+  }
 
   // Set once the page has finished restoring its saved state; until then
   // refresh() must not write the default (empty) state over the record.
@@ -1732,6 +1756,14 @@ const pageBodyRest = `
     pendingBranch = null;
     tokens.splice(open, 2);
     cursor = Math.max(0, Math.min(cursor > open + 1 ? cursor - 2 : cursor, tokens.length));
+    // Dropping the pair can leave the code exactly as it was before the
+    // "{" that opened it; drop that now-redundant undo snapshot too so the
+    // next z undoes a real edit.
+    const top = undoStack[undoStack.length - 1];
+    if (top && top.cursor === cursor && top.tokens.length === tokens.length &&
+        top.tokens.every((t, i) => t === tokens[i])) {
+      undoStack.pop();
+    }
   }
 
   // Take the pending, still-empty pair away and refresh.
@@ -1739,6 +1771,7 @@ const pageBodyRest = `
     const open = pendingOpen();
     pendingBranch = null;
     if (open < 0) { refresh(); return; }
+    pushUndo();
     tokens.splice(open, 2);
     cursor = Math.max(0, Math.min(cursor > open + 1 ? cursor - 2 : cursor, tokens.length));
     refresh();
@@ -1747,6 +1780,7 @@ const pageBodyRest = `
 
   // Empty the code (the clear button in the commands group, and the "c" key).
   function clearCode() {
+    if (tokens.length || pendingBranch) pushUndo();
     tokens.length = 0;
     cursor = 0;
     pendingBranch = null;
@@ -1852,6 +1886,7 @@ const pageBodyRest = `
     // characters, so it is exactly what the page's code panel shows and the
     // canvas re-renders to the same result.
     cancelAnim();
+    undoStack.length = 0;
     const history = result.history;
     tokens = simpleTokens(history);
     cursor = tokens.length;
@@ -1917,6 +1952,7 @@ const pageBodyRest = `
   }
 
   function insertToken(ch) {
+    pushUndo();
     if (ch === "{") {
       // Insert both brackets and park the caret between them. The pair is
       // pending while the caret stays there; the next polygon grows
@@ -1936,11 +1972,16 @@ const pageBodyRest = `
   // pair can span them. steps, when given, animates them in chunk by
   // chunk instead of showing them all at once (see startAnim).
   function insertTokens(chars, steps) {
+    if (!chars.length) {
+      pendingBranch = null;
+      if (anim) finishAnim();
+      return;
+    }
+    pushUndo();
     pendingBranch = null;
     // A new insertion supersedes a running one: settle it first so its
     // timer cannot fire over the new tokens.
     if (anim) finishAnim();
-    if (!chars.length) return;
     const start = cursor;
     insertSiblings(chars);
     const end = cursor;
@@ -2194,6 +2235,7 @@ const pageBodyRest = `
     const colour = colourInstruction(seed.colour);
     // Seed as a top-level branch: "2", the turn if needed, the colour, the
     // polygon. Existing code follows as siblings.
+    pushUndo();
     tokens = ["2", turn, colour, digit, ...tokens].filter((t) => t !== "");
     cursor = 2 + (turn ? 1 : 0) + (colour ? 1 : 0);
     refresh();
@@ -2452,6 +2494,15 @@ const pageBodyRest = `
       'fill="none" stroke="#374151" stroke-width="1.6" stroke-linejoin="round"/>' +
       '<path d="M15 9.6 L21.8 15.4 M21.8 9.6 L15 15.4" ' +
       'stroke="#374151" stroke-width="1.6" stroke-linecap="round"/>');
+  }
+  // The undo button: a curved arrow turning back, with the "z" shortcut.
+  function undoIcon() {
+    return svgWrap('<path d="M9 11 H17.5 A4.8 4.8 0 0 1 17.5 20.6 H11.5" ' +
+      'fill="none" stroke="#9ca3af" stroke-width="1.6" stroke-linecap="round"/>' +
+      '<path d="M12 7 L7.5 11 L12 15" fill="none" stroke="#9ca3af" ' +
+      'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<text x="21" y="18.5" font-size="13" font-weight="900" text-anchor="middle" ' +
+      'fill="#374151">z</text>');
   }
   // Bank-operator buttons: a glyph in a rounded square, matching the
   // compact register of the other command icons.
@@ -2879,13 +2930,15 @@ const pageBodyRest = `
       { key: "f", cls: "tb-op", icon: operatorIcon("f"),
         title: "format a bank — key " + JSON.stringify("f") },
     ];
-    // Clear and backspace share a dedicated third row: both edit what is
-    // already in the code rather than inserting a new instruction.
+    // Clear, backspace and undo share a dedicated third row: all edit what
+    // is already in the code rather than inserting a new instruction.
     const cmdsRow3 = [
       { key: "c", cls: "tb-clear", icon: clearIcon(),
         title: "clear the code — key " + JSON.stringify("c") },
       { key: "Backspace", cls: "tb-backspace", icon: backspaceIcon(),
         title: "delete the character before the caret — key " + JSON.stringify("Backspace") },
+      { key: "z", cls: "tb-undo", icon: undoIcon(),
+        title: "undo the last interactive instruction — key " + JSON.stringify("z") },
     ];
     toolbarEl.appendChild(toolGroup("commands", cmds, cmdsOps, cmdsRow3));
     trailButton = trailSpec.el;
@@ -3107,6 +3160,7 @@ const pageBodyRest = `
     const chunkStart = out.length;
     out.push(...chunk);
     out.push(...tokens.slice(contEnd));
+    pushUndo();
     tokens = out;
     cursor = chunkStart + chunk.length;
     refresh();
@@ -3193,7 +3247,13 @@ const pageBodyRest = `
         dropPendingBranch();
         return;
       }
-      if (cursor > 0) { tokens.splice(cursor - 1, 1); cursor--; refresh(); scrollCaretIntoView(); }
+      if (cursor > 0) {
+        pushUndo();
+        tokens.splice(cursor - 1, 1);
+        cursor--;
+        refresh();
+        scrollCaretIntoView();
+      }
       return;
     }
     if (k === "Delete") {
@@ -3204,7 +3264,12 @@ const pageBodyRest = `
         dropPendingBranch();
         return;
       }
-      if (cursor < tokens.length) { tokens.splice(cursor, 1); refresh(); scrollCaretIntoView(); }
+      if (cursor < tokens.length) {
+        pushUndo();
+        tokens.splice(cursor, 1);
+        refresh();
+        scrollCaretIntoView();
+      }
       return;
     }
     // Fall back to the physical quote key before the single-character guard:
@@ -3216,6 +3281,11 @@ const pageBodyRest = `
     // "c" clears the code (the same as the clear button in the toolbar).
     if (tok === "c" || tok === "C") {
       if (!e.repeat) { e.preventDefault(); clearCode(); scrollCaretIntoView(); }
+      return;
+    }
+    // "z" undoes the last interactive code edit.
+    if (tok === "z" || tok === "Z") {
+      if (!e.repeat) { e.preventDefault(); undoLast(); scrollCaretIntoView(); }
       return;
     }
     // Bank operators open a prompt for their operand(s); they are not code

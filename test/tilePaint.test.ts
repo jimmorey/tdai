@@ -319,7 +319,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     // It shares the commands group's last row with clear and is titled for the key.
     const groups = p.toolbar.children;
     const commandRows = groups[3].children.slice(1);
-    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 5, 2]);
+    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 5, 3]);
     assert.ok(commandRows[2].children.some((b) => b.className.includes("tb-backspace")));
     assert.equal(p.backspaceBtn.title, "delete the character before the caret — key " + JSON.stringify("Backspace"));
 
@@ -390,14 +390,14 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.equal(turn.length, 2);
     assert.ok(turn.every((b) => /^turn the active edge/.test(b.title)));
     // ... and they are no longer among the commands. The commands group
-    // holds twelve buttons: five in the first row (trail, the two colour
+    // holds thirteen buttons: five in the first row (trail, the two colour
     // steps, { and the ":" chunk glue), five bank operators in the second
-    // row, and a dedicated third row for clear and backspace.
+    // row, and a dedicated third row for clear, backspace and undo.
     const commandRows = groups[3].children.slice(1);
-    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 5, 2]);
+    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 5, 3]);
     const commands = commandRows.flatMap((r) => r.children);
     assert.ok(!commands.some((b) => /^turn the active edge/.test(b.title)));
-    assert.equal(commands.length, 12);
+    assert.equal(commands.length, 13);
     const glue = commands.find((b) => /^glue chunks/.test(b.title));
     assert.ok(glue, "the commands group has a chunk-glue button");
     assert.match(glue!.title, /key ":"/);
@@ -405,7 +405,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     for (const key of ["+", "m", "/", "|", "f"]) {
       assert.ok(ops.some((t) => t.includes("key " + JSON.stringify(key))), "operator button for " + key);
     }
-    assert.equal(titles.length, 10 + 2 + 10 + 12);
+    assert.equal(titles.length, 10 + 2 + 10 + 13);
   });
 
   it("the toolbar docks above the anim-speed bar with every group stacked and vertical titles on the left", () => {
@@ -2450,6 +2450,142 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
 
 
 
+
+describe("TilePaint page: undo (z) command button and key", () => {
+  it("the undo button sits after delete in the commands group and is titled for z", () => {
+    const p = mountPage();
+    const commandRows = p.toolbar.children[3].children.slice(1);
+    const row = commandRows[2];
+    assert.deepEqual(row.children.map((b) => b.className.split(" ").pop()),
+      ["tb-clear", "tb-backspace", "tb-undo"]);
+    const undo = row.children[2];
+    assert.equal(undo.title, "undo the last interactive instruction — key " + JSON.stringify("z"));
+    assert.match(undo.innerHTML, /<text[^>]*font-size="13"[^>]*font-weight="900"[^>]*>z</);
+  });
+
+  it("z undoes typed instructions one at a time and restores the caret", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("3");
+    p.key("5");
+    assert.equal(code(p), "435");
+    p.key("z");
+    assert.equal(code(p), "43");
+    assert.equal(p.cursor(), 2, "the caret returns to where it was");
+    p.key("Z");
+    assert.equal(code(p), "4");
+    p.key("z");
+    assert.equal(code(p), "");
+    assert.equal(p.cursor(), 0);
+    p.key("z");
+    assert.equal(code(p), "", "undo on an empty stack is a no-op");
+  });
+
+  it("the undo button behaves like the z key", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("3");
+    const undo = walk(p.toolbar).find((b) => b.className.includes("tb-undo"))!;
+    undo.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "4");
+    assert.equal(p.cursor(), 1);
+  });
+
+  it("undo covers backspace, delete, clear, pending braces and bank commands as single steps", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("3");
+    p.key("Backspace");
+    assert.equal(code(p), "4");
+    p.key("z");
+    assert.equal(code(p), "43");
+    assert.equal(p.cursor(), 2);
+    p.key("ArrowLeft");
+    p.key("Delete");
+    assert.equal(code(p), "4");
+    p.key("z");
+    assert.equal(code(p), "43");
+    assert.equal(p.cursor(), 1);
+
+    p.key("{");
+    assert.equal(code(p), "4{}3");
+    p.key("z");
+    assert.equal(code(p), "43");
+
+    p.clearBtn.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "");
+    p.key("z");
+    assert.equal(code(p), "43");
+
+    // A bank operator result is one undo step, even while it animates.
+    p.key("End");
+    g.TDAI.bank[0] = "5p";
+    p.key("+");
+    p.key("4", "Digit4");
+    p.key("A", "KeyA");
+    assert.equal(code(p), "435p5p5p5p");
+    assert.equal(g.TilePaint.animating, true);
+    p.key("z");
+    assert.equal(g.TilePaint.animating, false, "undo settles the animation");
+    assert.equal(code(p), "43");
+  });
+
+  it("undo after x (copy to bank) restores the code", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("3");
+    p.key("x");
+    p.key("A", "KeyA");
+    assert.equal(code(p), "");
+    p.key("z");
+    assert.equal(code(p), "43");
+  });
+
+  it("a dropped empty pair does not consume an undo step", () => {
+    const p = mountPage();
+    p.key("4");
+    p.key("{");
+    p.key("ArrowRight");
+    assert.equal(code(p), "4", "moving out dropped the empty pair");
+    p.key("z");
+    assert.equal(code(p), "", "undo goes back to before the 4");
+  });
+
+  it("undo reverses a canvas drag", () => {
+    const p = mountPage();
+    const cx = p.canvas.clientWidth / 2;
+    const cy = p.canvas.clientHeight / 2;
+    p.pointer("pointermove", cx + 0.2 * 60, cy);
+    const px = scaleOf(p);
+    p.pointer("pointerdown", cx, cy - 0.2 * px);
+    p.pointer("pointermove", cx, cy - 0.7071 * px);
+    p.pointer("pointerup", cx, cy - 0.7071 * px);
+    assert.equal(code(p), "2r4");
+    p.key("z");
+    assert.equal(code(p), "", "the painted first tile is undone");
+  });
+
+  it("the undo stack is capped at 30 states", () => {
+    const p = mountPage();
+    for (let i = 0; i < 35; i++) p.key("4");
+    assert.equal(code(p), "4".repeat(35));
+    for (let i = 0; i < 30; i++) p.key("z");
+    assert.equal(code(p), "4".repeat(5));
+    p.key("z");
+    assert.equal(code(p), "4".repeat(5), "older states were dropped");
+  });
+
+  it("expert runs clear the undo stack", () => {
+    const p = mountPage();
+    p.key("4");
+    p.expertScript.value = "3";
+    p.expertRun.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "3");
+    p.key("z");
+    assert.equal(code(p), "3", "expert interactions are not tracked");
+  });
+});
 
 describe("TilePaint: localStorage persistence", () => {
   function memoryStorage() {
