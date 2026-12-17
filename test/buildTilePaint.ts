@@ -11,7 +11,7 @@
  *  - The canvas renders the stored set; clicking a polygon moves the code
  *    caret to the instruction that created it.
  *  - The instruction toolbar (docked at the top of the code panel, above
- *    the "executed instructions" heading) offers graphical buttons for every
+ *    the "code" heading) offers graphical buttons for every
  *    single-letter instruction: polygon keys are drawn as the polygon they
  *    grow, colour keys are tinted with their colour, the trail toggle shows
  *    the live state (solid vs hatched, like the canvas caret), and the two
@@ -38,6 +38,9 @@
  *  - The caret position is mirrored on the canvas as a highlighted
  *    polygon: outline, a racetrack around its active edge, solid
  *    when the trail is on and hatched when off, tinted by its colour.
+ *  - The expert panel keeps a saved list of example inputs, with new / add /
+ *    remove and previous / next controls to the right of run; the list and
+ *    selected entry persist in localStorage.
  *  - The expert panel's geometry bar offers a "hyperbolic" checkbox that
  *    reveals a {p,q} menu, a visual side-length slider, an exact side-length
  *    box, and a cycle box; the value is the regular tiling's side length
@@ -147,8 +150,8 @@ const page = (script: string) => `<!DOCTYPE html>
     font-size: 13px; color: #9ca3af; letter-spacing: .02em;
   }
   /* Instruction toolbar: docked at the top of the code panel, directly
-     above the "executed instructions" heading (it used to float over the
-     canvas). The groups are stacked in one column, led by the group titles. */
+     above the "code" heading (it used to float over the canvas). The
+     groups are stacked in one column, led by the group titles. */
   #toolbar {
     flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start;
     gap: 3px; padding: 5px 14px 6px;
@@ -255,6 +258,21 @@ const page = (script: string) => `<!DOCTYPE html>
     text-transform: uppercase; color: var(--muted);
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
+  #code-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  /* Small, quiet icon buttons beside the "code" title for moving the whole
+     code to and from the clipboard. */
+  .code-head-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 22px; height: 22px; padding: 0; border: 1px solid #e2e5ea;
+    border-radius: 5px; background: #fff; color: #6b7280; cursor: pointer;
+  }
+  .code-head-btn:hover { background: #f1f5f9; border-color: #cbd5e1; color: #374151; }
+  .code-head-btn:active { background: #e2e8f0; }
+  .code-head-btn svg { width: 13px; height: 13px; display: block; pointer-events: none; }
+  #code-count {
+    font-size: 9px; font-weight: 500; letter-spacing: .04em;
+    text-transform: none; color: #9ca3af; white-space: nowrap;
+  }
   #expert-toggle {
     font: inherit; font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
     padding: 2px 8px; border: 1px solid #cbd5e1; border-radius: 6px;
@@ -323,12 +341,24 @@ const page = (script: string) => `<!DOCTYPE html>
     text-transform: uppercase; color: var(--muted);
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
+  #expert-actions { display: flex; align-items: center; gap: 6px; }
+  #expert-list-controls { display: flex; align-items: center; gap: 2px; }
   #expert-run {
     font: inherit; font-size: 11px; font-weight: 600; letter-spacing: .04em;
     padding: 3px 12px; border: 0; border-radius: 6px;
     background: var(--accent); color: #fff; cursor: pointer;
   }
   #expert-run:hover { background: #be123c; }
+  /* List controls sit to the right of run but stay quiet: smaller, muted,
+     and outlined rather than filled with the accent colour. */
+  .expert-minor {
+    font: inherit; font-size: 10px; font-weight: 500; letter-spacing: .02em;
+    line-height: 1.2; padding: 2px 6px; border: 1px solid #d1d5db;
+    border-radius: 5px; background: #f8fafc; color: #6b7280; cursor: pointer;
+  }
+  .expert-minor:hover { background: #eef2f7; border-color: #cbd5e1; color: #374151; }
+  .expert-minor:active { background: #e2e8f0; }
+  .expert-minor:disabled { opacity: .45; cursor: default; }
   #expert-script {
     flex: 1; min-height: 0; margin: 0 10px 10px; padding: 8px 10px;
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -355,7 +385,16 @@ const page = (script: string) => `<!DOCTYPE html>
 <div id="right">
   <div id="toolbar"></div>
   <div id="right-head">
-    <span>code &mdash; executed instructions</span>
+    <div id="code-heading">
+      <span id="code-title">code</span>
+      <button id="code-cut" class="code-head-btn" type="button" title="cut the code to the clipboard" aria-label="cut the code to the clipboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+      </button>
+      <button id="code-paste" class="code-head-btn" type="button" title="paste code from the clipboard" aria-label="paste code from the clipboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
+      </button>
+      <span id="code-count" title="number of instructions">0 instructions</span>
+    </div>
     <button id="expert-toggle" type="button" title="show the expert input">expert</button>
   </div>
   <div id="codewrap"><div id="code"></div></div>
@@ -370,7 +409,16 @@ const page = (script: string) => `<!DOCTYPE html>
   <div id="expert-panel">
     <div id="expert-head">
       <span>expert input</span>
-      <button id="expert-run" type="button" title="run this script (ctrl+enter)">run</button>
+      <div id="expert-actions">
+        <button id="expert-run" type="button" title="run this script (ctrl+enter)">run</button>
+        <div id="expert-list-controls" role="group" aria-label="saved expert inputs">
+          <button id="expert-prev" class="expert-minor" type="button" title="previous saved expert input" aria-label="previous saved expert input">&#8249;</button>
+          <button id="expert-next" class="expert-minor" type="button" title="next saved expert input" aria-label="next saved expert input">&#8250;</button>
+          <button id="expert-new" class="expert-minor" type="button" title="start a new expert input">new</button>
+          <button id="expert-add" class="expert-minor" type="button" title="save this expert input in the list">add</button>
+          <button id="expert-remove" class="expert-minor" type="button" title="remove the selected expert input from the list">remove</button>
+        </div>
+      </div>
     </div>
     <div id="expert-geometry"></div>
     <div id="expert-error" hidden></div>
@@ -518,6 +566,9 @@ const pageBodyRest = `
   const ctx = canvas.getContext("2d");
   const codeEl = document.getElementById("code");
   const codeWrap = document.getElementById("codewrap");
+  const codeCount = document.getElementById("code-count");
+  const codeCut = document.getElementById("code-cut");
+  const codePaste = document.getElementById("code-paste");
   const statusEl = document.getElementById("status");
   const emptyNote = document.getElementById("empty-note");
   const readout = document.getElementById("readout");
@@ -596,6 +647,8 @@ const pageBodyRest = `
         cursor: cursor,
         banks: T.bank.slice(0, 26),
         expertScript: expertScript ? expertScript.value : "",
+        expertList: expertList.slice(),
+        expertIndex: expertIndex,
         expertOpen: !!(expertPanel && expertPanel.classList.contains("is-open")),
         hyperbolic: !!(hyperbolicCheckbox && hyperbolicCheckbox.checked),
         hyperbolicConfig: hyperbolicSelect ? hyperbolicSelect.value : "manual",
@@ -633,6 +686,14 @@ const pageBodyRest = `
     }
     if (expertScript && typeof saved.expertScript === "string") {
       expertScript.value = saved.expertScript;
+    }
+    if (Array.isArray(saved.expertList)) {
+      expertList.length = 0;
+      for (const item of saved.expertList) {
+        if (typeof item === "string") expertList.push(item);
+      }
+      const idx = saved.expertIndex;
+      expertIndex = Number.isInteger(idx) && idx >= 0 && idx < expertList.length ? idx : -1;
     }
     if (expertPanel && expertToggle && saved.expertOpen) {
       expertPanel.classList.add("is-open");
@@ -1142,9 +1203,18 @@ const pageBodyRest = `
     prunePendingBranch();
     renderCanvas();
     renderCode();
+    updateCodeCount();
     renderStatus();
     syncBanks();
     saveState();
+  }
+
+  // The quiet count beside the "code" title: how many instructions the
+  // current code contains.
+  function updateCodeCount() {
+    if (!codeCount) return;
+    const n = tokens.length;
+    codeCount.textContent = n + (n === 1 ? " instruction" : " instructions");
   }
 
   // ---- Canvas ------------------------------------------------------
@@ -1810,8 +1880,83 @@ const pageBodyRest = `
   const expertToggle = document.getElementById("expert-toggle");
   const expertPanel = document.getElementById("expert-panel");
   const expertRun = document.getElementById("expert-run");
+  const expertPrev = document.getElementById("expert-prev");
+  const expertNext = document.getElementById("expert-next");
+  const expertNew = document.getElementById("expert-new");
+  const expertAdd = document.getElementById("expert-add");
+  const expertRemove = document.getElementById("expert-remove");
   const expertScript = document.getElementById("expert-script");
   const expertError = document.getElementById("expert-error");
+  // Saved expert inputs (examples) and the selected index (-1 for an unsaved
+  // new input). Persisted alongside the current textarea value.
+  const expertList = [];
+  let expertIndex = -1;
+
+  function updateExpertListControls() {
+    const empty = expertList.length === 0;
+    if (expertPrev) expertPrev.disabled = empty;
+    if (expertNext) expertNext.disabled = empty;
+    if (expertRemove) expertRemove.disabled = empty || expertIndex < 0;
+  }
+
+  function selectExpert(index) {
+    expertIndex = index;
+    if (expertIndex >= 0 && expertIndex < expertList.length && expertScript) {
+      expertScript.value = expertList[expertIndex];
+    }
+    clearError();
+    updateExpertListControls();
+    saveState();
+  }
+
+  function newExpert() {
+    expertIndex = -1;
+    if (expertScript) expertScript.value = "";
+    clearError();
+    updateExpertListControls();
+    saveState();
+  }
+
+  function addExpert() {
+    if (!expertScript) return;
+    if (expertIndex >= 0 && expertIndex < expertList.length) {
+      expertList[expertIndex] = expertScript.value;
+    } else {
+      expertList.push(expertScript.value);
+      expertIndex = expertList.length - 1;
+    }
+    updateExpertListControls();
+    saveState();
+  }
+
+  function removeExpert() {
+    if (expertIndex < 0 || expertIndex >= expertList.length) return;
+    expertList.splice(expertIndex, 1);
+    if (expertList.length === 0) {
+      expertIndex = -1;
+      if (expertScript) expertScript.value = "";
+    } else {
+      if (expertIndex >= expertList.length) expertIndex = expertList.length - 1;
+      if (expertScript) expertScript.value = expertList[expertIndex];
+    }
+    clearError();
+    updateExpertListControls();
+    saveState();
+  }
+
+  function prevExpert() {
+    if (!expertList.length) return;
+    const next = expertIndex < 0
+      ? expertList.length - 1
+      : (expertIndex - 1 + expertList.length) % expertList.length;
+    selectExpert(next);
+  }
+
+  function nextExpert() {
+    if (!expertList.length) return;
+    const next = expertIndex < 0 ? 0 : (expertIndex + 1) % expertList.length;
+    selectExpert(next);
+  }
 
   // Show / hide a message in the expert panel's error line. Used by the
   // cycle box to report an invalid polygon set without disturbing the rest.
@@ -1961,7 +2106,17 @@ const pageBodyRest = `
 
   expertToggle.addEventListener("click", () => toggleExpert());
   expertRun.addEventListener("click", () => runExpert());
-  expertScript.addEventListener("input", () => saveState());
+  expertPrev.addEventListener("click", () => prevExpert());
+  expertNext.addEventListener("click", () => nextExpert());
+  expertNew.addEventListener("click", () => newExpert());
+  expertAdd.addEventListener("click", () => addExpert());
+  expertRemove.addEventListener("click", () => removeExpert());
+  expertScript.addEventListener("input", () => {
+    if (expertIndex >= 0 && expertIndex < expertList.length) {
+      expertList[expertIndex] = expertScript.value;
+    }
+    saveState();
+  });
   expertScript.addEventListener("change", () => saveState());
   expertScript.addEventListener("keydown", (e) => {
     // Ctrl/Cmd+Enter runs, like TDTest's editor.
@@ -3346,11 +3501,23 @@ const pageBodyRest = `
   function pastedTokens(text) {
     // Smart quotes and apostrophes pasted from a word processor stand for
     // the two colour-step keys. "," and "." are the unshifted turns, which
-    // the page already executes; a stray "}" is dropped (both brackets are
-    // inserted together with "{").
+    // the page already executes. Braces are kept when balanced so a cut
+    // program round-trips exactly; only a stray "}" with no open "{" is
+    // dropped (typed "{" inserts both brackets). An unmatched "{" is left
+    // alone so a genuinely broken paste still reports its error.
     const norm = text.replace(/[\\u2018\\u2019\\u02BC]/g, "'").replace(/[\\u201C\\u201D\\u2033]/g, '"');
     let ok = "";
-    for (const ch of norm) if (SINGLE.has(ch) && ch !== "}") ok += ch;
+    let depth = 0;
+    for (const ch of norm) {
+      if (!SINGLE.has(ch)) continue;
+      if (ch === "}") {
+        if (depth === 0) continue;
+        depth--;
+      } else if (ch === "{") {
+        depth++;
+      }
+      ok += ch;
+    }
     return ok;
   }
   window.addEventListener("paste", (e) => {
@@ -3365,6 +3532,90 @@ const pageBodyRest = `
     insertTokens(ok.split(""));
     scrollCaretIntoView();
   });
+
+  // ---- Code header: cut / paste / instruction count -----------------
+  // The clipboard buttons move the whole code out to the clipboard (cut)
+  // and insert filtered code from the clipboard after the caret (paste).
+  function clipboardApi() {
+    try {
+      if (typeof window !== "undefined" && window.navigator && window.navigator.clipboard) {
+        return window.navigator.clipboard;
+      }
+    } catch (e) {}
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard) return navigator.clipboard;
+    } catch (e) {}
+    return null;
+  }
+
+  function legacyCopy(text) {
+    try {
+      if (typeof document === "undefined" || !document.body ||
+          typeof document.createElement !== "function") return false;
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      if (typeof ta.select === "function") ta.select();
+      const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+      if (typeof document.body.removeChild === "function") document.body.removeChild(ta);
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function copyTextToClipboard(text) {
+    const clip = clipboardApi();
+    if (clip && typeof clip.writeText === "function") {
+      try {
+        const res = clip.writeText(text);
+        if (res && typeof res.then === "function") {
+          return res.then(() => true, () => legacyCopy(text));
+        }
+        return Promise.resolve(true);
+      } catch (e) {
+        return Promise.resolve(legacyCopy(text));
+      }
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  function cutCode() {
+    if (!tokens.length) return;
+    const text = tokens.join("");
+    copyTextToClipboard(text).then((ok) => {
+      if (!ok) return;
+      // If the code changed while the clipboard write was pending, leave it.
+      if (tokens.join("") !== text) return;
+      if (anim) cancelAnim();
+      pushUndo();
+      tokens.length = 0;
+      cursor = 0;
+      pendingBranch = null;
+      refresh();
+    });
+  }
+
+  function pasteCode() {
+    const clip = clipboardApi();
+    if (!clip || typeof clip.readText !== "function") return;
+    try {
+      const res = clip.readText();
+      if (!res || typeof res.then !== "function") return;
+      res.then((text) => {
+        const ok = pastedTokens(String(text || ""));
+        if (!ok) return;
+        insertTokens(ok.split(""));
+        scrollCaretIntoView();
+      }, () => {});
+    } catch (e) {}
+  }
+
+  if (codeCut) codeCut.addEventListener("click", () => cutCode());
+  if (codePaste) codePaste.addEventListener("click", () => pasteCode());
 
   // Focus only leaves when the user clicks away: a click that lands on the
   // canvas or the palette blurs the input first, so that blur is the
@@ -3498,6 +3749,8 @@ const pageBodyRest = `
     refresh: () => refresh(),
     // Expert-panel helpers for the DOM tests.
     normalizeExpertBanks: (s) => normalizeExpertBanks(s),
+    get expertList() { return expertList.slice(); },
+    get expertIndex() { return expertIndex; },
     // Bank panel hooks for the DOM tests.
     get bankCount() { return bankEl.children.length; },
     bankTitle: (L) => bankSlots[LETTERS.indexOf(L)].wrap.title,
@@ -3553,6 +3806,7 @@ const pageBodyRest = `
   buildBanks();
   buildGeometryGroup();
   if (!resetRequested) restoreState();
+  updateExpertListControls();
   storageReady = !resetRequested;
   refresh();
   if (!resetRequested) handleCodeParam();

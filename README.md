@@ -477,7 +477,7 @@ forks) is drawn exactly as written, and the code panel still shows exactly
 the steps revealed.
 Press **Space** to jump straight to the end of a running animation
 (any other key also ends it). The **speed slider** at the bottom of the
-"code — executed instructions" panel sets how long each step lasts (2 s down
+"code" panel sets how long each step lasts (2 s down
 to 1 ms) and takes effect immediately, even mid-animation. The same animation
 runs when a bank command is entered with the keyboard, from the pending-bank
 prompt, or via the expert `run` box. Regenerate the page with

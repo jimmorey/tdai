@@ -20,6 +20,7 @@ class StubEl {
   type = "";
   hidden = false;
   checked = false;
+  disabled = false;
   style: Record<string, string> = {};
   children: StubEl[] = [];
   listeners = new Map<string, Listener[]>();
@@ -100,9 +101,17 @@ type Page = {
   banks: StubEl;
   clearBtn: StubEl;
   backspaceBtn: StubEl;
+  codeCut: StubEl;
+  codePaste: StubEl;
+  codeCount: StubEl;
   expertToggle: StubEl;
   expertPanel: StubEl;
   expertRun: StubEl;
+  expertPrev: StubEl;
+  expertNext: StubEl;
+  expertNew: StubEl;
+  expertAdd: StubEl;
+  expertRemove: StubEl;
   expertScript: StubEl;
   expertError: StubEl;
   expertGeometry: StubEl;
@@ -141,6 +150,7 @@ type MountOptions = {
   };
   location?: any;
   history?: any;
+  clipboard?: { writeText(text: string): Promise<void> | void; readText(): Promise<string> | string };
 };
 
 function mountPage(opts: MountOptions = {}): Page {
@@ -148,10 +158,12 @@ function mountPage(opts: MountOptions = {}): Page {
     localStorage?: unknown;
     location?: unknown;
     history?: unknown;
+    navigator?: unknown;
   };
   if (opts.storage) win.localStorage = opts.storage;
   if (opts.location) win.location = opts.location;
   if (opts.history) win.history = opts.history;
+  if (opts.clipboard) win.navigator = { clipboard: opts.clipboard };
   const doc = new StubEl("document") as StubEl & {
     getElementById(id: string): StubEl | null;
     createElement(tag: string): StubEl;
@@ -161,7 +173,9 @@ function mountPage(opts: MountOptions = {}): Page {
   for (const id of [
     "canvas", "stage", "code", "codewrap", "status", "empty-note", "readout",
     "toolbar", "banks", "pending-bank",
-    "right-head", "expert-toggle", "expert-panel", "expert-head", "expert-run",
+    "right-head", "code-title", "code-cut", "code-paste", "code-count",
+    "expert-toggle", "expert-panel", "expert-head", "expert-run",
+    "expert-prev", "expert-next", "expert-new", "expert-add", "expert-remove",
     "expert-script", "expert-error", "expert-geometry",
     "animbar", "anim-speed", "anim-val",
   ]) {
@@ -231,9 +245,17 @@ function mountPage(opts: MountOptions = {}): Page {
     banks: els.get("banks")!,
     get clearBtn() { return clearBtn(); },
     get backspaceBtn() { return backspaceBtn(); },
+    codeCut: els.get("code-cut")!,
+    codePaste: els.get("code-paste")!,
+    codeCount: els.get("code-count")!,
     expertToggle: els.get("expert-toggle")!,
     expertPanel: els.get("expert-panel")!,
     expertRun: els.get("expert-run")!,
+    expertPrev: els.get("expert-prev")!,
+    expertNext: els.get("expert-next")!,
+    expertNew: els.get("expert-new")!,
+    expertAdd: els.get("expert-add")!,
+    expertRemove: els.get("expert-remove")!,
     expertScript: els.get("expert-script")!,
     expertError: els.get("expert-error")!,
     expertGeometry: els.get("expert-geometry")!,
@@ -2679,6 +2701,33 @@ describe("TilePaint: localStorage persistence", () => {
     assert.deepEqual(q.tokens(), ["7"], "state saves and restores again after a reset");
   });
 
+  it("stores the expert input list and selected entry in localStorage", () => {
+    const storage = memoryStorage();
+    const g = globalThis as any;
+    const p = mountPage({ storage });
+    const input = (el: StubEl, value: string) => {
+      el.value = value;
+      el.dispatchEvent({ type: "input" });
+    };
+    input(p.expertScript, "4o");
+    p.expertAdd.dispatchEvent({ type: "click" });
+    p.expertNew.dispatchEvent({ type: "click" });
+    input(p.expertScript, "5b");
+    p.expertAdd.dispatchEvent({ type: "click" });
+    p.expertPrev.dispatchEvent({ type: "click" });
+    assert.deepEqual(g.TilePaint.expertList, ["4o", "5b"]);
+    assert.equal(g.TilePaint.expertIndex, 0);
+
+    const raw = JSON.parse(storage.getItem("tilepaint.state.v1")!);
+    assert.deepEqual(raw.expertList, ["4o", "5b"]);
+    assert.equal(raw.expertIndex, 0);
+
+    const q = mountPage({ storage });
+    assert.deepEqual(g.TilePaint.expertList, ["4o", "5b"], "the list is restored");
+    assert.equal(g.TilePaint.expertIndex, 0, "the selected entry is restored");
+    assert.equal(q.expertScript.value, "4o", "the selected input is restored");
+  });
+
   it("?code=... runs the expert script, fills the input and drops the argument", () => {
     const storage = memoryStorage();
     const script = "4a xA4p{>+4A} xB>{+4B} xC4r+4C";
@@ -2723,5 +2772,279 @@ describe("TilePaint: localStorage persistence", () => {
     const q = mountPage({ storage });
     assert.equal(q.expertScript.value, script, "expert input is restored");
     assert.equal(code(q), fromUrl, "the result is restored on reload");
+  });
+});
+
+describe("TilePaint page: saved expert input list controls", () => {
+  it("puts the list buttons to the right of run in the expert header, less prominently styled", () => {
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    const start = html.indexOf('<div id="expert-head">');
+    const end = html.indexOf('<div id="expert-geometry">');
+    assert.ok(start >= 0 && end > start, "the expert header is in the markup");
+    const head = html.slice(start, end);
+    const runAt = head.indexOf('id="expert-run"');
+    assert.ok(runAt >= 0, "the run button is in the expert header");
+    let last = runAt;
+    for (const id of ["expert-prev", "expert-next", "expert-new", "expert-add", "expert-remove"]) {
+      const at = head.indexOf('id="' + id + '"');
+      assert.ok(at > last, id + " sits to the right of run and the previous button");
+      last = at;
+      const tag = head.slice(head.lastIndexOf("<", at), head.indexOf(">", at) + 1);
+      assert.match(tag, /class="expert-minor"/, id + " uses the less prominent class");
+    }
+    assert.match(html, /\.expert-minor \{[^}]*font-size: 10px/);
+    assert.match(html, /\.expert-minor \{[^}]*color: #6b7280/);
+    assert.match(html, /\.expert-minor \{[^}]*background: #f8fafc/);
+    assert.match(html, /#expert-actions \{[^}]*display: flex/);
+  });
+
+  it("new, add, remove and the arrows peruse and save expert inputs", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    const input = (value: string) => {
+      p.expertScript.value = value;
+      p.expertScript.dispatchEvent({ type: "input" });
+    };
+    const click = (el: StubEl) => el.dispatchEvent({ type: "click" });
+
+    assert.equal(p.expertPrev.disabled, true, "previous is disabled with no entries");
+    assert.equal(p.expertNext.disabled, true, "next is disabled with no entries");
+    assert.equal(p.expertRemove.disabled, true, "remove is disabled with no selection");
+
+    input("4o");
+    click(p.expertAdd);
+    assert.deepEqual(g.TilePaint.expertList, ["4o"]);
+    assert.equal(g.TilePaint.expertIndex, 0);
+    assert.equal(p.expertRemove.disabled, false);
+
+    click(p.expertNew);
+    input("5b");
+    click(p.expertAdd);
+    assert.deepEqual(g.TilePaint.expertList, ["4o", "5b"]);
+    assert.equal(g.TilePaint.expertIndex, 1);
+
+    // Editing the selected entry updates the saved example in place.
+    input("5b3r");
+    assert.deepEqual(g.TilePaint.expertList, ["4o", "5b3r"]);
+
+    // New starts a blank, unselected input; the list is untouched.
+    click(p.expertNew);
+    assert.equal(p.expertScript.value, "");
+    assert.equal(g.TilePaint.expertIndex, -1);
+    assert.equal(p.expertRemove.disabled, true);
+    assert.deepEqual(g.TilePaint.expertList, ["4o", "5b3r"]);
+
+    // From an unselected new input, previous picks the last saved example.
+    click(p.expertPrev);
+    assert.equal(g.TilePaint.expertIndex, 1);
+    assert.equal(p.expertScript.value, "5b3r");
+    click(p.expertNext);
+    assert.equal(g.TilePaint.expertIndex, 0, "next wraps around to the first");
+    assert.equal(p.expertScript.value, "4o");
+    click(p.expertPrev);
+    assert.equal(g.TilePaint.expertIndex, 1, "previous wraps around to the last");
+    assert.equal(p.expertScript.value, "5b3r");
+
+    // Add saves an unsaved new input as the next example.
+    click(p.expertNew);
+    input("6p");
+    click(p.expertAdd);
+    assert.deepEqual(g.TilePaint.expertList, ["4o", "5b3r", "6p"]);
+    assert.equal(g.TilePaint.expertIndex, 2);
+
+    // Remove drops the selected entry and falls back to the previous one
+    // when the last entry was removed.
+    click(p.expertRemove);
+    assert.deepEqual(g.TilePaint.expertList, ["4o", "5b3r"]);
+    assert.equal(g.TilePaint.expertIndex, 1);
+    assert.equal(p.expertScript.value, "5b3r");
+    click(p.expertRemove);
+    assert.deepEqual(g.TilePaint.expertList, ["4o"]);
+    assert.equal(g.TilePaint.expertIndex, 0);
+    assert.equal(p.expertScript.value, "4o");
+    click(p.expertRemove);
+    assert.deepEqual(g.TilePaint.expertList, []);
+    assert.equal(g.TilePaint.expertIndex, -1);
+    assert.equal(p.expertScript.value, "");
+    assert.equal(p.expertPrev.disabled, true);
+    assert.equal(p.expertNext.disabled, true);
+    assert.equal(p.expertRemove.disabled, true);
+
+    // Removing or navigating an empty list is a no-op.
+    click(p.expertRemove);
+    click(p.expertPrev);
+    click(p.expertNext);
+    assert.deepEqual(g.TilePaint.expertList, []);
+    assert.equal(g.TilePaint.expertIndex, -1);
+    assert.equal(p.expertScript.value, "");
+  });
+
+  it("add on an already selected entry keeps it in place instead of duplicating", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.expertScript.value = "4o";
+    p.expertScript.dispatchEvent({ type: "input" });
+    p.expertAdd.dispatchEvent({ type: "click" });
+    p.expertScript.value = "4o5b";
+    p.expertScript.dispatchEvent({ type: "input" });
+    p.expertAdd.dispatchEvent({ type: "click" });
+    assert.deepEqual(g.TilePaint.expertList, ["4o5b"]);
+    assert.equal(g.TilePaint.expertIndex, 0);
+  });
+});
+
+describe("TilePaint page: code header cut, paste and instruction count", () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it("renames the title to code and puts cut/paste icons and a quiet count beside it", () => {
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    const start = html.indexOf('<div id="right-head">');
+    const end = html.indexOf('<div id="codewrap">');
+    assert.ok(start >= 0 && end > start, "the code header is in the markup");
+    const head = html.slice(start, end);
+    assert.match(head, /<span id="code-title">code<\/span>/);
+    assert.ok(!head.includes("executed instructions"), "the long title is gone");
+
+    const titleAt = head.indexOf('id="code-title"');
+    const cutAt = head.indexOf('id="code-cut"');
+    const pasteAt = head.indexOf('id="code-paste"');
+    const countAt = head.indexOf('id="code-count"');
+    assert.ok(cutAt > titleAt, "cut sits beside the title");
+    assert.ok(pasteAt > cutAt, "paste follows cut");
+    assert.ok(countAt > pasteAt, "the count label follows paste");
+
+    for (const id of ["code-cut", "code-paste"]) {
+      const at = head.indexOf('id="' + id + '"');
+      const tag = head.slice(head.lastIndexOf("<", at), head.indexOf(">", at) + 1);
+      assert.match(tag, /class="code-head-btn"/, id + " uses the quiet icon-button class");
+    }
+    assert.match(head.slice(cutAt, pasteAt), /<svg[^>]*>[\s\S]*<circle/, "cut has a scissors icon");
+    assert.match(head.slice(pasteAt, countAt), /<svg[^>]*>[\s\S]*<rect/, "paste has a clipboard icon");
+
+    assert.match(html, /\.code-head-btn \{[^}]*width: 22px; height: 22px/);
+    assert.match(html, /#code-count \{[^}]*font-size: 9px[^}]*color: #9ca3af/);
+  });
+
+  it("the count label tracks the number of instructions in the code", () => {
+    const p = mountPage();
+    assert.equal(p.codeCount.textContent, "0 instructions");
+    p.key("4");
+    assert.equal(p.codeCount.textContent, "1 instruction");
+    p.key("3");
+    assert.equal(p.codeCount.textContent, "2 instructions");
+    p.key("c");
+    assert.equal(p.codeCount.textContent, "0 instructions");
+    p.key("{");
+    assert.equal(p.codeCount.textContent, "2 instructions", "both brackets count");
+  });
+
+  it("cut copies the current code to the clipboard and clears the editor", async () => {
+    let copied: string | null = null;
+    const p = mountPage({
+      clipboard: {
+        writeText: (text: string) => { copied = text; return Promise.resolve(); },
+        readText: () => Promise.resolve(""),
+      },
+    });
+    p.key("4"); p.key("o"); p.key("5");
+    p.codeCut.dispatchEvent({ type: "click" });
+    await flush();
+    assert.equal(copied, "4o5");
+    assert.equal(code(p), "");
+    assert.equal(p.cursor(), 0);
+    assert.equal(p.codeCount.textContent, "0 instructions");
+    p.key("z");
+    assert.equal(code(p), "4o5", "cut can be undone");
+  });
+
+  it("paste filters clipboard text and inserts it after the caret", async () => {
+    const p = mountPage({
+      clipboard: {
+        writeText: () => Promise.resolve(),
+        readText: () => Promise.resolve("4o5p @@@!"),
+      },
+    });
+    p.key("3");
+    p.codePaste.dispatchEvent({ type: "click" });
+    await flush();
+    assert.equal(code(p), "34o5p");
+    assert.equal(p.cursor(), 5);
+    assert.equal(p.codeCount.textContent, "5 instructions");
+    p.key("z");
+    assert.equal(code(p), "3", "paste is one undo step");
+  });
+
+  it("cut and paste are harmless when the clipboard is unavailable", () => {
+    const p = mountPage();
+    p.key("4");
+    p.codeCut.dispatchEvent({ type: "click" });
+    p.codePaste.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "4");
+  });
+
+  it("cut then paste round-trips a program with many branches", async () => {
+    let clip = "";
+    const p = mountPage({
+      clipboard: {
+        writeText: (text: string) => { clip = text; return Promise.resolve(); },
+        readText: () => Promise.resolve(clip),
+      },
+    });
+    p.key("4"); p.key("{"); p.key("3"); p.key("{"); p.key("4");
+    for (let i = 0; i < 5; i++) {
+      p.key("End");
+      p.key("{"); p.key("5");
+    }
+    const original = code(p);
+    assert.ok((original.match(/\}/g) || []).length >= 7, "program has many branches");
+    assert.equal(p.error(), null);
+
+    p.codeCut.dispatchEvent({ type: "click" });
+    await flush();
+    assert.equal(code(p), "");
+    p.codePaste.dispatchEvent({ type: "click" });
+    await flush();
+    assert.equal(code(p), original, "the cut program pastes back exactly");
+    assert.equal(p.error(), null);
+    assert.equal(p.codeCount.textContent, original.length + " instructions");
+  });
+
+  it("paste keeps balanced braces, drops stray closers, and leaves unmatched opens", async () => {
+    let clip = "";
+    const p = mountPage({
+      clipboard: {
+        writeText: () => Promise.resolve(),
+        readText: () => Promise.resolve(clip),
+      },
+    });
+    clip = "4p{3{4}}";
+    p.codePaste.dispatchEvent({ type: "click" });
+    await flush();
+    assert.equal(code(p), "4p{3{4}}");
+    assert.equal(p.error(), null);
+
+    clip = "5b}";
+    p.codePaste.dispatchEvent({ type: "click" });
+    await flush();
+    assert.equal(code(p), "4p{3{4}}5b", "a stray closing brace is dropped");
+
+    clip = "6{";
+    p.codePaste.dispatchEvent({ type: "click" });
+    await flush();
+    assert.equal(code(p), "4p{3{4}}5b6{", "an unmatched open brace is preserved");
+    assert.ok(p.error(), "an unbalanced paste still reports an error");
+  });
+
+  it("window paste keeps balanced braces too", () => {
+    const p = mountPage();
+    let prevented = false;
+    p.win.dispatchEvent({
+      type: "paste", target: p.canvas,
+      clipboardData: { getData: () => "4p{3{4}}" },
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, true, "the editor paste is handled");
+    assert.equal(code(p), "4p{3{4}}");
+    assert.equal(p.error(), null);
   });
 });
