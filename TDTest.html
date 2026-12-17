@@ -1862,13 +1862,18 @@ function persist(poly, set, updates) {
  *  - "|R": mirror — execute the mirror of bank R (clockwise <-> counter-
  *    clockwise). Every "<"/">" is swapped and an odd-sided digit gains a
  *    compensating "<" (correcting the right-leaning default direction);
- *    the result runs inline like "vR". Operand may be a [block].
- *    E.g. bank A="46>46<", "|A" -> "46<46>"; A="454>5<" -> "45<4<5".
+ *    branches are mirrored recursively, and turns in each polygon unit are
+ *    gathered together so opposite pairs cancel. The result runs inline
+ *    like "vR". Operand may be a [block]. E.g. bank A="46>46<", "|A" ->
+ *    "46<46>"; A="454>5<" -> "45<4<5".
  *  - "/R": backup — execute the reverse of bank R (walk the path back to
- *    its start). The polygon chunks are emitted in reverse order with
+ *    its start). The polygon units are emitted in reverse order with
  *    every "<"/">" swapped and a compensating "<" after each odd-sided
- *    digit. Operand may be a [block]. E.g. "/[44>44>4<46<4]" ->
- *    "46>44>4<44<4"; "/A 2> vA 2>" returns the current to the origin line.
+ *    digit; branches are reversed recursively and stay attached to their
+ *    fork polygon, and turns in each unit are gathered so opposite pairs
+ *    cancel. Operand may be a [block]. E.g. "/[44>44>4<46<4]" ->
+ *    "46>44>4<44<4"; "/[5{:3}<:4:3]" -> "3<:4:5{:3<}"; "/A 2> vA 2>"
+ *    returns the current to the origin line.
  *  - "sL[TEXT]": store — write TEXT verbatim into bank slot L, replacing
  *    its contents. Unlike "x" it runs nothing and leaves the current
  *    polygon, the set and the history untouched. The text is the raw
@@ -2238,74 +2243,219 @@ function formatChunks(primaryText, secondaryText) {
     }
     return out;
 }
+/** Parse a text into characters and nested brace branches. */
+function parseTextItems(s) {
+    let i = 0;
+    const parseScope = (inBrace) => {
+        const items = [];
+        while (i < s.length) {
+            const ch = s[i++];
+            if (ch === "{") {
+                items.push({ kind: "branch", items: parseScope(true) });
+            }
+            else if (ch === "}") {
+                if (!inBrace)
+                    throw new TileDriveError("unmatched '}'");
+                return items;
+            }
+            else {
+                items.push({ kind: "ch", ch });
+            }
+        }
+        if (inBrace)
+            throw new TileDriveError("unmatched '{'");
+        return items;
+    };
+    return parseScope(false);
+}
+function isTurnOut(it) {
+    return it.kind === "ch" && it.turn;
+}
+/**
+ * Gather all turns in one region of a unit at the position of the first
+ * turn that was written in the source (or at the start when the only turns
+ * are compensating ones), cancelling opposite pairs. Turns commute with
+ * colour changes and trail toggles on the current polygon, so moving them
+ * together does not change the drawing; it removes "<>" pairs that would
+ * otherwise only cancel later during execution.
+ */
+function groupTurns(items) {
+    let firstOrig = -1;
+    for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.kind === "ch" && it.origTurn) {
+            firstOrig = i;
+            break;
+        }
+    }
+    let insertAt = 0;
+    if (firstOrig >= 0) {
+        for (let i = 0; i < firstOrig; i++) {
+            if (!isTurnOut(items[i]))
+                insertAt++;
+        }
+    }
+    let net = 0;
+    const rest = [];
+    for (const it of items) {
+        if (isTurnOut(it) && it.kind === "ch") {
+            net += it.ch === "<" ? 1 : -1;
+        }
+        else {
+            rest.push(it);
+        }
+    }
+    if (net !== 0) {
+        const ch = net > 0 ? "<" : ">";
+        const turns = [];
+        for (let k = 0; k < Math.abs(net); k++) {
+            turns.push({ kind: "ch", ch, turn: true, origTurn: false });
+        }
+        rest.splice(insertAt, 0, ...turns);
+    }
+    return rest;
+}
+function renderOut(items) {
+    let out = "";
+    for (const it of items)
+        out += it.kind === "branch" ? it.text : it.ch;
+    return out;
+}
+/**
+ * Transform one unit (one top-level polygon plus the modifiers and branches
+ * that follow it, or a polygon-less run). Turns are swapped, branches are
+ * transformed recursively, an odd-sided polygon gets its compensating "<",
+ * and the turns of each side of the polygon are gathered so opposite pairs
+ * cancel.
+ */
+function transformUnit(items, reverse) {
+    const out = [];
+    let polyIdx = -1;
+    for (const it of items) {
+        if (it.kind === "branch") {
+            out.push({
+                kind: "branch",
+                text: "{" + transformScope(it.items, { reverse, keepLeadingColon: true }) + "}",
+            });
+            continue;
+        }
+        const ch = it.ch;
+        const ns = SIDES_BY_INSTRUCTION[ch];
+        const turn = ch === "<" || ch === ">";
+        const mirrored = ch === "<" ? ">" : ch === ">" ? "<" : ch;
+        out.push({ kind: "ch", ch: mirrored, turn, origTurn: turn });
+        if (ns !== undefined && polyIdx < 0) {
+            polyIdx = out.length - 1;
+            // Odd-sided polygons need the turn; a 2 (a line) has no inside to
+            // lean, so it gets none. Every side count is odd except the line's 2,
+            // so "ns > 2" simply excludes the line.
+            if (ns > 2 && ns % 2 === 1) {
+                out.push({ kind: "ch", ch: "<", turn: true, origTurn: false });
+            }
+        }
+    }
+    if (polyIdx < 0)
+        return renderOut(groupTurns(out));
+    const prefix = groupTurns(out.slice(0, polyIdx));
+    const digit = out[polyIdx];
+    const trailing = groupTurns(out.slice(polyIdx + 1));
+    return renderOut([...prefix, digit, ...trailing]);
+}
+/**
+ * Transform one colon-free run of a scope: split it into polygon units,
+ * transform each, and reverse their order when backing up.
+ */
+function transformSegment(items, reverse) {
+    const units = [];
+    let cur = [];
+    let hasPoly = false;
+    for (const it of items) {
+        const isPoly = it.kind === "ch" && SIDES_BY_INSTRUCTION[it.ch] !== undefined;
+        if (isPoly && hasPoly) {
+            units.push(cur);
+            cur = [];
+            hasPoly = false;
+        }
+        cur.push(it);
+        if (isPoly)
+            hasPoly = true;
+    }
+    units.push(cur);
+    const texts = units.map((u) => transformUnit(u, reverse));
+    if (reverse)
+        texts.reverse();
+    return texts.join("");
+}
+/**
+ * Transform a whole brace scope. Top-level colons separate segments; their
+ * order reverses when backing up, so the colons stay between the same
+ * polygons' reversed slots. A leading colon is kept inside a branch (it
+ * glues the branch's first polygon to its parent's chunk) but dropped at
+ * the top level, where it would glue to nothing.
+ */
+function transformScope(items, opts) {
+    let start = 0;
+    let leading = "";
+    while (start < items.length) {
+        const it = items[start];
+        if (it.kind !== "ch" || it.ch !== ":")
+            break;
+        leading += ":";
+        start++;
+    }
+    const rest = items.slice(start);
+    const segments = [];
+    let cur = [];
+    for (const it of rest) {
+        if (it.kind === "ch" && it.ch === ":") {
+            segments.push(cur);
+            cur = [];
+        }
+        else {
+            cur.push(it);
+        }
+    }
+    segments.push(cur);
+    const texts = segments.map((seg) => transformSegment(seg, opts.reverse));
+    if (opts.reverse)
+        texts.reverse();
+    let body = texts.join(":");
+    if (leading && opts.keepLeadingColon)
+        body = leading + body;
+    return body;
+}
 /**
  * Mirror a bank's instruction text: swap every "<"/">" and append a
  * compensating "<" after each odd-sided digit. The extra turn corrects
  * the language's right-leaning default direction for odd polygons, so the
- * mirrored program traces the counter-clockwise path. Adjacent "<>" pairs
- * cancel during execution, as usual.
+ * mirrored program traces the counter-clockwise path. Branches are
+ * transformed recursively. Turns in each polygon unit are gathered together
+ * so opposite pairs cancel textually rather than only during execution.
  */
 function mirrorText(s) {
-    let out = "";
-    for (const c of s) {
-        if (c === "<")
-            out += ">";
-        else if (c === ">")
-            out += "<";
-        else {
-            out += c;
-            const ns = SIDES_BY_INSTRUCTION[c];
-            if (ns !== undefined && ns % 2 === 1)
-                out += "<";
-        }
-    }
-    return out;
+    return transformScope(parseTextItems(s), { reverse: false, keepLeadingColon: true });
 }
 /**
  * Back up a bank's instruction text: reverse the order of its polygon
- * chunks and swap every "<"/">" within them, appending a compensating "<"
+ * units and swap every "<"/">" within them, appending a compensating "<"
  * after each odd-sided digit (the same right-leaning-default correction
  * the mirror needs). The result walks the path back to where it started,
  * so "/A 2> vA 2>" always returns the current polygon to the origin line.
  *
- * Chunks are mixChunkList's, so a ":" is honoured: a colon-joined run is
- * one chunk and its polygons are backed up within it, so "3i:4" becomes
- * "4:3<i" (4 first) rather than "43i<", and the glue is kept. A ":" that
- * the chunking left at the front of a chunk only glued it to the chunk
- * before it (whose trailing instructions never start a polygon), so it is
- * dropped; the chunks it joined move as one anyway.
+ * ":" glue is honoured: a colon-joined run stays glued and its polygons are
+ * backed up within it, so "3i:4" becomes "4:3<i" (4 first) rather than
+ * "43i<". A leading colon inside a branch is kept because it glues the
+ * branch's polygon to its parent's chunk; a leading colon at the top level
+ * glued to nothing and is dropped.
+ *
+ * Branches are reversed recursively and stay attached to their fork
+ * polygon. The fork polygon moves with its unit when the main path is
+ * reversed, so its branch appears after it in the backed-up text (e.g.
+ * "5{:3}<:4:3" -> "3<:4:5{:3<}"). Nested branches work the same way, and
+ * turns inside a branch are grouped independently of the enclosing unit.
  */
 function backupText(s) {
-    const chunks = mixChunkList(s).map((c) => (c.startsWith(":") ? c.slice(1) : c));
-    return chunks.map(backUpChunk).reverse().join("");
-}
-/**
- * Back one chunk up: reverse its polygons, backing up each (see
- * backUpInstructions). A ":" separates the chunk's polygons, and each is
- * backed up on its own — the colons move with their slots, so "4<:3i" backs
- * up to "3<i:4>".
- */
-function backUpChunk(chunk) {
-    return chunk.split(":").map(backUpInstructions).reverse().join(":");
-}
-/**
- * Back one colon-slot up: swap every "<"/">", and after its polygon (if it
- * has one) add the compensating "<" an odd-sided polygon needs — the same
- * correction mirrorText makes, but left after the polygon rather than after
- * the slot's trailing instructions, which belong to that polygon.
- */
-function backUpInstructions(text) {
-    const mirrored = text.replace(/</g, "\u0001").replace(/>/g, "<").replace(/\u0001/g, ">");
-    for (let k = 0; k < text.length; k++) {
-        const ns = SIDES_BY_INSTRUCTION[text[k]];
-        if (ns === undefined)
-            continue;
-        // Odd-sided polygons need the turn; a 2 (a line) has no inside to
-        // lean, so it gets none, as in mirrorText. Every side count is odd
-        // except the line's 2, so "ns > 2" simply excludes the line.
-        return mirrored.slice(0, k + 1) + (ns > 2 && ns % 2 === 1 ? "<" : "") + mirrored.slice(k + 1);
-    }
-    return mirrored;
+    return transformScope(parseTextItems(s), { reverse: true, keepLeadingColon: false });
 }
 /**
  * Expand a "+N" or "m" instruction into the sequence of programs that it

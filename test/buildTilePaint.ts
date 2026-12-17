@@ -92,12 +92,17 @@ const page = (script: string) => `<!DOCTYPE html>
   .bank.unused canvas { width: 30px; height: 18px; }
   .bank:not(.unused) canvas { width: 64px; height: 44px; }
   .bank canvas:hover { border-color: #e11d48; }
-  .bank-x {
+  .bank-actions { display: flex; gap: 2px; }
+  .bank-x, .bank-letter {
+    flex: 1 1 0; min-width: 0;
     font: inherit; font-size: 10px; line-height: 1; font-weight: 700;
     padding: 2px 0; border: 1px solid #cbd5e1; border-radius: 4px;
-    background: #fff; color: #b91c1c; cursor: pointer;
+    background: #fff; cursor: pointer;
   }
+  .bank-x { color: #b91c1c; }
   .bank-x:hover { background: #fee2e2; border-color: #fca5a5; }
+  .bank-letter { color: #1d4ed8; }
+  .bank-letter:hover { background: #dbeafe; border-color: #93c5fd; }
   /* The status line is hidden, so pad the foot like the old bar did (4px +
      a 12px line + 4px) to keep the hint where it was. */
   #stage { position: relative; flex: 1; overflow: hidden; padding-bottom: 24px; }
@@ -407,6 +412,92 @@ const pageBodyFirst = `(function () {
 `;
 
 const pageBodyRest = `
+  // ---- Persistent state (localStorage) ------------------------------
+  // The editor's instructions and caret, the bank table, the expert input
+  // and its geometry/speed settings are saved as one JSON record and
+  // restored on load. Loading with ?reset=true clears the record and
+  // reloads the page at the same URL without the reset argument, so an
+  // accidental reload afterwards restores the fresh state instead of
+  // clearing it again.
+  const STORAGE_KEY = "tilepaint.state.v1";
+
+  function getStorage() {
+    try {
+      if (window && window.localStorage) return window.localStorage;
+    } catch (e) {}
+    try {
+      // Some environments expose localStorage on globalThis only. Read the
+      // property descriptor so Node's experimental getter is not invoked
+      // when no storage was provided.
+      const desc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+      if (desc && "value" in desc && desc.value) return desc.value;
+    } catch (e) {}
+    return null;
+  }
+
+  function currentLocation() {
+    try {
+      if (window && window.location) return window.location;
+    } catch (e) {}
+    try {
+      if (typeof location !== "undefined" && location) return location;
+    } catch (e) {}
+    return null;
+  }
+
+  function resetUrlInfo() {
+    const loc = currentLocation();
+    if (!loc) return null;
+    let pathname = loc.pathname;
+    let search = loc.search;
+    let hash = loc.hash;
+    const href = typeof loc.href === "string" ? loc.href : "";
+    if ((typeof pathname !== "string" || typeof search !== "string") && href) {
+      try {
+        const u = new URL(href);
+        if (typeof pathname !== "string") pathname = u.pathname;
+        if (typeof search !== "string") search = u.search;
+        if (typeof hash !== "string") hash = u.hash;
+      } catch (e) {}
+    }
+    if (typeof search !== "string") search = "";
+    const params = new URLSearchParams(search);
+    if (params.get("reset") !== "true") return null;
+    params.delete("reset");
+    const qs = params.toString();
+    const clean = (typeof pathname === "string" ? pathname : "") +
+      (qs ? "?" + qs : "") + (typeof hash === "string" ? hash : "");
+    return { clean: clean || (href ? href.split("#")[0].split("?")[0] : "") };
+  }
+
+  function handleResetParam() {
+    const info = resetUrlInfo();
+    if (!info) return false;
+    const store = getStorage();
+    if (store) {
+      try { store.removeItem(STORAGE_KEY); } catch (e) {}
+    }
+    const loc = currentLocation();
+    let replacedUrl = false;
+    try {
+      const hist = (window && window.history) ||
+        (typeof history !== "undefined" ? history : null);
+      if (hist && typeof hist.replaceState === "function") {
+        hist.replaceState(null, "", info.clean);
+        replacedUrl = true;
+      }
+    } catch (e) {}
+    try {
+      if (replacedUrl && loc && typeof loc.reload === "function") loc.reload();
+      else if (loc && typeof loc.replace === "function") loc.replace(info.clean);
+      else if (loc && typeof loc.reload === "function") loc.reload();
+      else if (loc) loc.href = info.clean;
+    } catch (e) {}
+    return true;
+  }
+
+  const resetRequested = handleResetParam();
+
   const canvas = document.getElementById("canvas");
   const stage = document.getElementById("stage");
   const ctx = canvas.getContext("2d");
@@ -449,6 +540,88 @@ const pageBodyRest = `
   // the fit is still an empty "{}" and the caret is not between the
   // brackets. While the caret is between them the pair stays.
   let pendingBranch = null; // { open: index of "{" } while the pair is empty
+
+  // Set once the page has finished restoring its saved state; until then
+  // refresh() must not write the default (empty) state over the record.
+  let storageReady = false;
+
+  // Collect the page's persistent settings and write them to localStorage.
+  // Anything transient (drag, hover, pending prompt, a running animation)
+  // is deliberately left out.
+  function saveState() {
+    if (!storageReady) return;
+    const store = getStorage();
+    if (!store) return;
+    try {
+      const record = {
+        version: 1,
+        tokens: tokens.join(""),
+        cursor: cursor,
+        banks: T.bank.slice(0, 26),
+        expertScript: expertScript ? expertScript.value : "",
+        expertOpen: !!(expertPanel && expertPanel.classList.contains("is-open")),
+        hyperbolic: !!(hyperbolicCheckbox && hyperbolicCheckbox.checked),
+        hyperbolicConfig: hyperbolicSelect ? hyperbolicSelect.value : "manual",
+        hyperbolicSide: hyperbolicBox ? hyperbolicBox.value : "",
+        hyperbolicCycle: hyperbolicCycle ? hyperbolicCycle.value : "",
+        followCursor: !!followCursor,
+        animSpeed: animSpeed ? animSpeed.value : "40",
+      };
+      store.setItem(STORAGE_KEY, JSON.stringify(record));
+    } catch (e) {}
+  }
+
+  // Read the saved record, if any, and apply it to the editor and controls.
+  // Invalid or missing fields fall back to the page's normal defaults.
+  function restoreState() {
+    const store = getStorage();
+    if (!store) return;
+    let saved = null;
+    try {
+      const raw = store.getItem(STORAGE_KEY);
+      if (raw) saved = JSON.parse(raw);
+    } catch (e) {
+      saved = null;
+    }
+    if (!saved || typeof saved !== "object") return;
+    if (typeof saved.tokens === "string") {
+      tokens = simpleTokens(saved.tokens);
+      const c = Number(saved.cursor);
+      cursor = isFinite(c) ? Math.max(0, Math.min(tokens.length, Math.floor(c))) : tokens.length;
+    }
+    if (Array.isArray(saved.banks)) {
+      for (let i = 0; i < 26; i++) {
+        T.bank[i] = typeof saved.banks[i] === "string" ? saved.banks[i] : "";
+      }
+    }
+    if (expertScript && typeof saved.expertScript === "string") {
+      expertScript.value = saved.expertScript;
+    }
+    if (expertPanel && expertToggle && saved.expertOpen) {
+      expertPanel.classList.add("is-open");
+      expertToggle.classList.add("is-on");
+    }
+    if (animSpeed && saved.animSpeed !== undefined && saved.animSpeed !== null) {
+      animSpeed.value = String(saved.animSpeed);
+      updateAnimLabel();
+    }
+    if (hyperbolicSelect && typeof saved.hyperbolicConfig === "string" &&
+        HYPERBOLIC_OPTIONS.indexOf(saved.hyperbolicConfig) >= 0) {
+      hyperbolicSelect.value = saved.hyperbolicConfig;
+    }
+    if (hyperbolicBox && typeof saved.hyperbolicSide === "string") {
+      hyperbolicBox.value = saved.hyperbolicSide;
+    }
+    if (hyperbolicCycle && typeof saved.hyperbolicCycle === "string") {
+      hyperbolicCycle.value = saved.hyperbolicCycle;
+    }
+    if (hyperbolicCheckbox) {
+      hyperbolicCheckbox.checked = !!saved.hyperbolic;
+    }
+    followCursor = !!saved.followCursor;
+    if (followCheckbox) followCheckbox.checked = followCursor;
+    updateGeometryGroup();
+  }
 
   // ---- Bank panel --------------------------------------------------
   const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -740,17 +913,32 @@ const pageBodyRest = `
       const wrap = document.createElement("div");
       wrap.className = "bank unused";
       const cv = document.createElement("canvas");
-      const button = document.createElement("button");
-      button.className = "bank-x";
-      button.textContent = "x" + L;
-      button.title = "store the code into bank " + L + " (x" + L + ")";
+      const actions = document.createElement("div");
+      actions.className = "bank-actions";
+      const xButton = document.createElement("button");
+      xButton.className = "bank-x";
+      xButton.textContent = "x";
+      xButton.title = "store the code into bank " + L + " (x" + L + ")";
+      const letterButton = document.createElement("button");
+      letterButton.className = "bank-letter";
+      letterButton.textContent = L;
+      letterButton.title = "bank " + L + " — key " + JSON.stringify(L) +
+        " (argument for +, m, /, |, f)";
+      actions.appendChild(xButton);
+      actions.appendChild(letterButton);
       wrap.appendChild(cv);
-      wrap.appendChild(button);
+      wrap.appendChild(actions);
       bankEl.appendChild(wrap);
       const slot = { letter: L, wrap, canvas: cv, ctx: cv.getContext("2d") };
       bankSlots.push(slot);
       cv.addEventListener("click", () => runBank(L));
-      button.addEventListener("click", () => copyToBank(L));
+      xButton.addEventListener("click", () => copyToBank(L));
+      // The letter button presses the bank letter as a key, so it can answer
+      // a pending bank-operator prompt (+, m, /, |, f, x, v).
+      letterButton.addEventListener("click", () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: L, bubbles: true, cancelable: true }));
+        letterButton.blur();
+      });
     }
   }
 
@@ -919,6 +1107,7 @@ const pageBodyRest = `
     renderCode();
     renderStatus();
     syncBanks();
+    saveState();
   }
 
   // ---- Canvas ------------------------------------------------------
@@ -1348,6 +1537,7 @@ const pageBodyRest = `
   if (animSpeed) {
     animSpeed.addEventListener("input", () => {
       updateAnimLabel();
+      saveState();
       // Reschedule at the new speed if a step is pending.
       if (anim && !animTimer) animStep();
     });
@@ -1594,6 +1784,7 @@ const pageBodyRest = `
     expertPanel.classList.toggle("is-open", open);
     expertToggle.classList.toggle("is-on", open);
     if (open && expertScript.focus) expertScript.focus();
+    saveState();
   }
 
   // The library's bank operands are upper-case A-Z, but typing Shift for
@@ -1710,6 +1901,8 @@ const pageBodyRest = `
 
   expertToggle.addEventListener("click", () => toggleExpert());
   expertRun.addEventListener("click", () => runExpert());
+  expertScript.addEventListener("input", () => saveState());
+  expertScript.addEventListener("change", () => saveState());
   expertScript.addEventListener("keydown", (e) => {
     // Ctrl/Cmd+Enter runs, like TDTest's editor.
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -2260,6 +2453,14 @@ const pageBodyRest = `
       '<path d="M15 9.6 L21.8 15.4 M21.8 9.6 L15 15.4" ' +
       'stroke="#374151" stroke-width="1.6" stroke-linecap="round"/>');
   }
+  // Bank-operator buttons: a glyph in a rounded square, matching the
+  // compact register of the other command icons.
+  function operatorIcon(ch) {
+    return svgWrap('<rect x="3.5" y="3.5" width="21" height="21" rx="5" ' +
+      'fill="rgba(3,105,161,0.08)" stroke="#0369a1" stroke-width="1.4"/>' +
+      '<text x="14" y="18" font-size="15" font-weight="800" text-anchor="middle" ' +
+      'fill="#0369a1">' + esc(ch) + "</text>");
+  }
   // The trail button is a piece of railway track, set at 45°, with the "t"
   // shortcut letter resting on top. The rails carry the on/off colour
   // (solid when the polygon leaves a trail, hatched when it does not), the
@@ -2330,10 +2531,10 @@ const pageBodyRest = `
     spec.el = b;
     return b;
   }
-  // A labelled group of buttons, laid out five per row. An optional
-  // secondRow holds specs that must sit on their own dedicated row under
-  // the first (used by the commands group for clear + backspace).
-  function toolGroup(label, specs, secondRow) {
+  // A labelled group of buttons, laid out five per row. Optional extra rows
+  // hold specs that must sit on their own dedicated rows under the first
+  // (used by the commands group for the bank operators and clear/backspace).
+  function toolGroup(label, specs, ...extraRows) {
     const g = document.createElement("div");
     g.className = "tb-group";
     const l = document.createElement("div");
@@ -2347,10 +2548,11 @@ const pageBodyRest = `
       for (const s of specs.slice(i, i + 5)) row.appendChild(toolButton(s));
       g.appendChild(row);
     }
-    if (secondRow && secondRow.length) {
+    for (const extra of extraRows) {
+      if (!extra || !extra.length) continue;
       const row = document.createElement("div");
       row.className = "tb-row";
-      for (const s of secondRow) row.appendChild(toolButton(s));
+      for (const s of extra) row.appendChild(toolButton(s));
       g.appendChild(row);
     }
     return g;
@@ -2590,6 +2792,7 @@ const pageBodyRest = `
     followBox.addEventListener("change", () => {
       followCursor = followBox.checked;
       renderCanvas();
+      saveState();
     });
     // The checkbox reflects the live state (it defaults off).
     followBox.checked = followCursor;
@@ -2603,6 +2806,7 @@ const pageBodyRest = `
     });
     // The cycle box commits on change (blur / Enter), not on every keystroke:
     // a half-typed list would otherwise flash errors as it is entered.
+    cyc.addEventListener("input", () => saveState());
     cyc.addEventListener("change", () => onGeometryCycle());
     cyc.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { onGeometryCycle(); cyc.blur(); }
@@ -2661,15 +2865,29 @@ const pageBodyRest = `
       { key: ":", title: "glue chunks: joins the polygon before it to the one after it when a bank is mixed with m — key " + JSON.stringify(":"),
         icon: glueIcon() },
     ];
-    // Clear and backspace share a dedicated second row: both edit what is
+    // Bank operators share a dedicated row before clear/backspace; each
+    // button dispatches its key, so it opens the same operand prompt.
+    const cmdsOps = [
+      { key: "+", cls: "tb-op", icon: operatorIcon("+"),
+        title: "repeat a bank N times — key " + JSON.stringify("+") },
+      { key: "m", cls: "tb-op", icon: operatorIcon("m"),
+        title: "mix two banks — key " + JSON.stringify("m") },
+      { key: "/", cls: "tb-op", icon: operatorIcon("/"),
+        title: "back up a bank (reverse it) — key " + JSON.stringify("/") },
+      { key: "|", cls: "tb-op", icon: operatorIcon("|"),
+        title: "mirror a bank — key " + JSON.stringify("|") },
+      { key: "f", cls: "tb-op", icon: operatorIcon("f"),
+        title: "format a bank — key " + JSON.stringify("f") },
+    ];
+    // Clear and backspace share a dedicated third row: both edit what is
     // already in the code rather than inserting a new instruction.
-    const cmdsRow2 = [
+    const cmdsRow3 = [
       { key: "c", cls: "tb-clear", icon: clearIcon(),
         title: "clear the code — key " + JSON.stringify("c") },
       { key: "Backspace", cls: "tb-backspace", icon: backspaceIcon(),
         title: "delete the character before the caret — key " + JSON.stringify("Backspace") },
     ];
-    toolbarEl.appendChild(toolGroup("commands", cmds, cmdsRow2));
+    toolbarEl.appendChild(toolGroup("commands", cmds, cmdsOps, cmdsRow3));
     trailButton = trailSpec.el;
     updateToolbar();
   }
@@ -3135,6 +3353,7 @@ const pageBodyRest = `
       followCheckbox.checked = !!on;
       followCursor = !!on;
       renderCanvas();
+      saveState();
     },
     setHyperbolic: (on) => { if (hyperbolicCheckbox) { hyperbolicCheckbox.checked = !!on; updateGeometryGroup(true); } },
     setHyperbolicConfig: (v) => {
@@ -3238,6 +3457,8 @@ const pageBodyRest = `
   buildToolbar();
   buildBanks();
   buildGeometryGroup();
+  if (!resetRequested) restoreState();
+  storageReady = !resetRequested;
   refresh();
   window.addEventListener("resize", () => { renderCanvas(); syncBanks(); });
 })();`;

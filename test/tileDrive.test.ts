@@ -1100,8 +1100,16 @@ describe("format: the f instruction", () => {
 describe("mirror: the | instruction", () => {
   it("mirrorText swaps turns and compensates odd digits", () => {
     assert.equal(mirrorText("46>46<"), "46<46>");
-    assert.equal(mirrorText("454>5<"), "45<4<5<>");
+    assert.equal(mirrorText("454>5<"), "45<4<5");
     assert.equal(mirrorText("444"), "444");
+    // Turns are gathered within a polygon unit, so an odd polygon's
+    // compensating "<" cancels the swapped turn even with a colour between.
+    assert.equal(mirrorText("5i<"), "5i");
+    assert.equal(mirrorText("5i>"), "5i<<");
+    assert.equal(mirrorText("4o<r>"), "4or");
+    // Branches are mirrored recursively.
+    assert.equal(mirrorText("5{:3}<"), "5{:3<}");
+    assert.equal(mirrorText("5{:3}>"), "5{:3<}<<");
   });
 
   it("even-only bank mirrors by swapping turns", () => {
@@ -1168,8 +1176,37 @@ describe("backup: the / instruction", () => {
     // within it (each odd-sided, so each gains "<"), then 6b goes first.
     assert.equal(backupText("5p:5p6b"), "6b5<p:5<p");
     // ":" on both sides joins all three polygons into one chunk; backed up
-    // inside it, 4r goes last and the turns swap.
-    assert.equal(backupText("4o<:5<<i:4r"), "4r:5<>>i:4o>");
+    // inside it, 4r goes last and the turns swap. The turns of 5<<i are
+    // gathered: its compensating "<" and the two swapped ">>" leave one ">".
+    assert.equal(backupText("4o<:5<<i:4r"), "4r:5>i:4o>");
+  });
+
+  it("backs up branches, reversing each branch with its fork polygon", () => {
+    // The main path 5 -> 4 -> 3 backs up to 3 -> 4 -> 5; the branch off 5
+    // moves with 5 to the end and its own polygon backs up inside it.
+    assert.equal(backupText("5{:3}<:4:3"), "3<:4:5{:3<}");
+    // A turn after the branch stays outside it, gathered with 5's
+    // compensating "<": both are "<", so neither cancels.
+    assert.equal(backupText("5{:3}>:4:3"), "3<:4:5{:3<}<<");
+    // A branch spanning several polygons reverses their order too.
+    assert.equal(backupText("5{6b7o}8i"), "8i5<{7<o6b}");
+    // Nested branches and colon glue inside a branch.
+    assert.equal(backupText("5{:3:4}6"), "65<{:4:3<}");
+    // Colours travel with their polygon; turns gather around them.
+    assert.equal(backupText("5i<"), "5i");
+    assert.equal(backupText("5i>"), "5i<<");
+  });
+
+  it("execute: branched anonymous block", () => {
+    resetBank();
+    const set = new PolygonSet(G);
+    const { history } = execute(defaultCurrent(G), "/[5{:3}<:4:3]", set);
+    assert.equal(history, "3<:4:5{:3<}");
+  });
+
+  it("backupText rejects unbalanced braces", () => {
+    assert.throws(() => backupText("5{3"), TileDriveError);
+    assert.throws(() => backupText("5}3"), TileDriveError);
   });
 
   it("execute: anonymous block", () => {
@@ -1193,6 +1230,12 @@ describe("backup: the / instruction", () => {
       "4>5<:3i6", // glue in the middle of a longer bank
       "5:5", // a ":" between two identical polygons (no boundary at all)
       "4<:4>", // a colon-joined run that turns
+      "5{:3}<:4:3", // a branch in the middle of a colon-joined path
+      "5{:3}>:4:3", // the same with a turn after the branch
+      "5{6b7o}8i", // a branch spanning several polygons
+      "5{3}4", // a plain branch
+      "5{3}>4", // a branch followed by a turn
+      "5i{:3}<:4:3", // a branch with a colour
     ]) {
       resetBank();
       bank[0] = A;

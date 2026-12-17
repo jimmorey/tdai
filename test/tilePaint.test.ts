@@ -97,6 +97,7 @@ type Page = {
   win: StubEl;
   canvas: StubEl;
   toolbar: StubEl;
+  banks: StubEl;
   clearBtn: StubEl;
   backspaceBtn: StubEl;
   expertToggle: StubEl;
@@ -130,8 +131,27 @@ type Page = {
   focus: (el: StubEl | null) => void;
 };
 
-function mountPage(): Page {
-  const win = new StubEl("window");
+type MountOptions = {
+  storage?: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+    removeItem(key: string): void;
+    clear?(): void;
+    readonly length?: number;
+  };
+  location?: any;
+  history?: any;
+};
+
+function mountPage(opts: MountOptions = {}): Page {
+  const win = new StubEl("window") as StubEl & {
+    localStorage?: unknown;
+    location?: unknown;
+    history?: unknown;
+  };
+  if (opts.storage) win.localStorage = opts.storage;
+  if (opts.location) win.location = opts.location;
+  if (opts.history) win.history = opts.history;
   const doc = new StubEl("document") as StubEl & {
     getElementById(id: string): StubEl | null;
     createElement(tag: string): StubEl;
@@ -202,12 +222,13 @@ function mountPage(): Page {
   const surface = () => els.get("drag-layer") ?? els.get("canvas")!;
   // The clear button lives in the toolbar's commands group now.
   const clearBtn = () => walk(els.get("toolbar")!).find((b) => b.className.includes("tb-clear"))!;
-  // The backspace button shares the commands group's second row with clear.
+  // The backspace button shares the commands group's last row with clear.
   const backspaceBtn = () => walk(els.get("toolbar")!).find((b) => b.className.includes("tb-backspace"))!;
   return {
     win,
     canvas: els.get("canvas")!,
     toolbar: els.get("toolbar")!,
+    banks: els.get("banks")!,
     get clearBtn() { return clearBtn(); },
     get backspaceBtn() { return backspaceBtn(); },
     expertToggle: els.get("expert-toggle")!,
@@ -295,11 +316,11 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
 
   it("the backspace button deletes the character before the caret", () => {
     const p = mountPage();
-    // It shares the commands group's second row and is titled for the key.
+    // It shares the commands group's last row with clear and is titled for the key.
     const groups = p.toolbar.children;
     const commandRows = groups[3].children.slice(1);
-    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 2]);
-    assert.ok(commandRows[1].children.some((b) => b.className.includes("tb-backspace")));
+    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 5, 2]);
+    assert.ok(commandRows[2].children.some((b) => b.className.includes("tb-backspace")));
     assert.equal(p.backspaceBtn.title, "delete the character before the caret — key " + JSON.stringify("Backspace"));
 
     p.key("4");
@@ -369,18 +390,22 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.equal(turn.length, 2);
     assert.ok(turn.every((b) => /^turn the active edge/.test(b.title)));
     // ... and they are no longer among the commands. The commands group
-    // holds seven buttons: five in the first row (trail, the two colour
-    // steps, { and the ":" chunk glue) and a dedicated second row for clear
-    // and backspace.
+    // holds twelve buttons: five in the first row (trail, the two colour
+    // steps, { and the ":" chunk glue), five bank operators in the second
+    // row, and a dedicated third row for clear and backspace.
     const commandRows = groups[3].children.slice(1);
-    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 2]);
+    assert.deepEqual(commandRows.map((r) => r.children.length), [5, 5, 2]);
     const commands = commandRows.flatMap((r) => r.children);
     assert.ok(!commands.some((b) => /^turn the active edge/.test(b.title)));
-    assert.equal(commands.length, 7);
+    assert.equal(commands.length, 12);
     const glue = commands.find((b) => /^glue chunks/.test(b.title));
     assert.ok(glue, "the commands group has a chunk-glue button");
     assert.match(glue!.title, /key ":"/);
-    assert.equal(titles.length, 10 + 2 + 10 + 7);
+    const ops = commandRows[1].children.map((b) => b.title);
+    for (const key of ["+", "m", "/", "|", "f"]) {
+      assert.ok(ops.some((t) => t.includes("key " + JSON.stringify(key))), "operator button for " + key);
+    }
+    assert.equal(titles.length, 10 + 2 + 10 + 12);
   });
 
   it("the toolbar docks above the anim-speed bar with every group stacked and vertical titles on the left", () => {
@@ -1181,6 +1206,107 @@ describe("TilePaint page: lowercase bank letters are accepted (xa = xA)", () => 
     assert.equal(plus, v, "+1B and vB must match (uppercase)");
     assert.equal(build("plus", true), build("v", true), "+1b and vb must match (lowercase)");
     assert.equal(build("plus", true), plus, "lowercase matches uppercase");
+  });
+});
+
+describe("TilePaint page: command-row operator buttons and split bank buttons", () => {
+  const bankButtons = (banks: StubEl, L: string) => {
+    const wrap = banks.children["ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(L)];
+    const x = walk(wrap).find((b) => b.className.includes("bank-x"))!;
+    const letter = walk(wrap).find((b) => b.className.includes("bank-letter"))!;
+    return { wrap, x, letter };
+  };
+
+  it("each bank has two buttons under its minicanvas: x and the bank letter", () => {
+    const p = mountPage();
+    assert.equal(p.banks.children.length, 26);
+    for (const L of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+      const { wrap, x, letter } = bankButtons(p.banks, L);
+      assert.equal(wrap.children.length, 2, "minicanvas plus an actions row");
+      const actions = wrap.children[1];
+      assert.ok(actions.className.includes("bank-actions"), "buttons are grouped under the canvas");
+      assert.equal(actions.children.length, 2, "two buttons under the minicanvas");
+      assert.ok(walk(actions).includes(x) && walk(actions).includes(letter), "both buttons are in the row");
+      assert.equal(x.textContent, "x");
+      assert.equal(letter.textContent, L);
+    }
+  });
+
+  it("the x button behaves like the old xL button", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("3");
+    const { x } = bankButtons(p.banks, "C");
+    x.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "", "the editor is cleared");
+    assert.ok(!g.TilePaint.bankUnused("C"), "bank C received the program");
+    assert.match(g.TilePaint.bankTitle("C"), /: 43 /);
+  });
+
+  it("the letter button acts as a key for a pending x prompt", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    p.key("4");
+    p.key("3");
+    p.key("x");
+    assert.equal(g.TilePaint.pendingBank, "x");
+    bankButtons(p.banks, "D").letter.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.pendingBank, null, "the prompt closes");
+    assert.equal(code(p), "");
+    assert.ok(!g.TilePaint.bankUnused("D"), "bank D received the program");
+  });
+
+  it("the operator buttons open the same prompts as their keys", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    const ops = walk(p.toolbar).filter((b) => b.className.includes("tb-op"));
+    assert.equal(ops.length, 5);
+    for (const key of ["+", "m", "/", "|", "f"]) {
+      const btn = ops.find((b) => b.title?.includes("key " + JSON.stringify(key)))!;
+      assert.ok(btn, "operator button for " + key);
+      btn.dispatchEvent({ type: "click" });
+      assert.equal(g.TilePaint.pendingBank, key, "clicking " + key + " opens its prompt");
+      p.key("Escape");
+      assert.equal(g.TilePaint.pendingBank, null);
+    }
+  });
+
+  it("operator buttons plus bank letter buttons run +, m, /, | and f", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    const opBtn = (key: string) =>
+      walk(p.toolbar).find((b) => b.className.includes("tb-op") &&
+        b.title?.includes("key " + JSON.stringify(key)))!;
+    g.TDAI.bank[0] = "5p";
+    g.TDAI.bank[1] = "4o";
+
+    opBtn("+").dispatchEvent({ type: "click" });
+    p.key("1", "Digit1");
+    bankButtons(p.banks, "A").letter.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "5p", "+1A via buttons");
+
+    p.clearBtn.dispatchEvent({ type: "click" });
+    opBtn("m").dispatchEvent({ type: "click" });
+    bankButtons(p.banks, "A").letter.dispatchEvent({ type: "click" });
+    bankButtons(p.banks, "B").letter.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "4o5p", "mAB via buttons");
+
+    p.clearBtn.dispatchEvent({ type: "click" });
+    opBtn("/").dispatchEvent({ type: "click" });
+    bankButtons(p.banks, "A").letter.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "5<p", "/A via buttons");
+
+    p.clearBtn.dispatchEvent({ type: "click" });
+    opBtn("|").dispatchEvent({ type: "click" });
+    bankButtons(p.banks, "A").letter.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "5<p", "|A via buttons");
+
+    p.clearBtn.dispatchEvent({ type: "click" });
+    opBtn("f").dispatchEvent({ type: "click" });
+    bankButtons(p.banks, "A").letter.dispatchEvent({ type: "click" });
+    bankButtons(p.banks, "B").letter.dispatchEvent({ type: "click" });
+    assert.equal(code(p), "5p", "fAB via buttons");
   });
 });
 
@@ -2323,3 +2449,96 @@ describe("TilePaint: + and m animations reveal one chunk at a time", () => {
 });
 
 
+
+
+describe("TilePaint: localStorage persistence", () => {
+  function memoryStorage() {
+    const map = new Map<string, string>();
+    return {
+      getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+      setItem: (k: string, v: string) => { map.set(k, String(v)); },
+      removeItem: (k: string) => { map.delete(k); },
+      clear: () => { map.clear(); },
+      get length() { return map.size; },
+    };
+  }
+
+  it("restores the code, caret, banks, expert input and settings on reload", () => {
+    const storage = memoryStorage();
+    const p = mountPage({ storage });
+    p.key("4");
+    p.key("3");
+    p.key("ArrowLeft");
+    const g = globalThis as any;
+    g.TilePaint.copyBank("A");
+    p.key("5");
+    p.key("6");
+    p.expertScript.value = "4o5b";
+    p.expertScript.dispatchEvent({ type: "input" });
+    p.expertToggle.dispatchEvent({ type: "click" });
+    p.key("ArrowLeft");
+    g.TilePaint.setHyperbolicConfig("{5,4}");
+    g.TilePaint.setHyperbolic(true);
+    g.TilePaint.setFollowCursor(true);
+    const speed = (globalThis.document.getElementById("anim-speed") as any)!;
+    speed.value = "100";
+    speed.dispatchEvent({ type: "input" });
+    const before = { tokens: p.tokens(), cursor: p.cursor() };
+    assert.deepEqual(before.tokens, ["5", "6"]);
+    assert.equal(before.cursor, 1);
+
+    const q = mountPage({ storage });
+    assert.deepEqual(q.tokens(), ["5", "6"], "executed instructions restored");
+    assert.equal(q.cursor(), 1, "caret restored");
+    assert.equal(g.TilePaint.bankUnused("A"), false, "bank A restored");
+    assert.match(g.TilePaint.bankTitle("A"), /^bank A: 43/);
+    assert.equal(q.expertScript.value, "4o5b", "expert input restored");
+    assert.ok(q.expertPanel.classList.contains("is-open"), "expert panel stays open");
+    assert.equal(g.TilePaint.hyperbolic, true);
+    assert.equal(g.TilePaint.hyperbolicConfig, "{5,4}");
+    assert.equal(g.TilePaint.followCursor, true);
+    assert.equal(g.TilePaint.animStepMs, 1, "speed slider restored");
+  });
+
+  it("?reset=true clears the saved state and reloads without the argument", () => {
+    const storage = memoryStorage();
+    const p = mountPage({ storage });
+    p.key("4");
+    p.key("3");
+    assert.ok(storage.length > 0, "a state was saved");
+
+    let reloaded = 0;
+    let replaced: any = null;
+    const history = {
+      replaceState: (_s: any, _t: string, url: string) => { replaced = url; },
+    };
+    const location = {
+      search: "?reset=true",
+      pathname: "/TilePaint.html",
+      hash: "",
+      reload: () => { reloaded++; },
+    };
+    const q = mountPage({ storage, location, history });
+    assert.equal(storage.length, 0, "the saved state is cleared");
+    assert.equal(reloaded, 1, "the page reloads");
+    assert.equal(replaced, "/TilePaint.html", "the reload drops reset=true");
+    assert.deepEqual(q.tokens(), [], "the page comes up fresh");
+    assert.equal(storage.length, 0, "the reset page does not write state back");
+  });
+
+  it("a reload after the reset URL restores the fresh state normally", () => {
+    const storage = memoryStorage();
+    let reloaded = 0;
+    mountPage({
+      storage,
+      location: { search: "?reset=true", pathname: "/TilePaint.html", hash: "", reload: () => { reloaded++; } },
+      history: { replaceState: () => {} },
+    });
+    assert.equal(reloaded, 1);
+    const p = mountPage({ storage });
+    p.key("7");
+    assert.deepEqual(p.tokens(), ["7"]);
+    const q = mountPage({ storage });
+    assert.deepEqual(q.tokens(), ["7"], "state saves and restores again after a reset");
+  });
+});
