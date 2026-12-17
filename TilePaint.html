@@ -87,13 +87,13 @@
   #pending-bank .pb-dec {
     font-size: 13px; color: #9ca3af; letter-spacing: .02em;
   }
-  /* Instruction toolbar: docked at the foot of the code panel, directly
-     above the anim-speed bar (it used to float over the canvas). The groups
-     are stacked in one column, led by the group titles. */
+  /* Instruction toolbar: docked at the top of the code panel, directly
+     above the "executed instructions" heading (it used to float over the
+     canvas). The groups are stacked in one column, led by the group titles. */
   #toolbar {
     flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start;
     gap: 3px; padding: 5px 14px 6px;
-    border-top: 1px solid #e5e7eb; background: #fff; user-select: none;
+    border-bottom: 1px solid #e5e7eb; background: #fff; user-select: none;
   }
   /* Each group is a block of button rows with its title running vertically
      down the left-hand side instead of a centred line above the buttons —
@@ -294,12 +294,12 @@
   </div>
 </div>
 <div id="right">
+  <div id="toolbar"></div>
   <div id="right-head">
     <span>code &mdash; executed instructions</span>
     <button id="expert-toggle" type="button" title="show the expert input">expert</button>
   </div>
   <div id="codewrap"><div id="code"></div></div>
-  <div id="toolbar"></div>
   <div id="animbar">
     <label for="anim-speed">anim speed</label>
     <input id="anim-speed" type="range" min="0" max="100" value="40" aria-label="Animation speed">
@@ -3568,7 +3568,10 @@ globalThis.TDAI = {
   // restored on load. Loading with ?reset=true clears the record and
   // reloads the page at the same URL without the reset argument, so an
   // accidental reload afterwards restores the fresh state instead of
-  // clearing it again.
+  // clearing it again. Loading with ?code=... runs that expert script,
+  // puts it in the expert input, and removes code from the address bar
+  // (no reload), so links can open a shared example and a reload later
+  // just restores the saved result.
   const STORAGE_KEY = "tilepaint.state.v1";
 
   function getStorage() {
@@ -3595,7 +3598,9 @@ globalThis.TDAI = {
     return null;
   }
 
-  function resetUrlInfo() {
+  // The value of a query argument and the page URL with that argument
+  // removed (pathname + remaining query + hash).
+  function urlParamInfo(name) {
     const loc = currentLocation();
     if (!loc) return null;
     let pathname = loc.pathname;
@@ -3612,31 +3617,39 @@ globalThis.TDAI = {
     }
     if (typeof search !== "string") search = "";
     const params = new URLSearchParams(search);
-    if (params.get("reset") !== "true") return null;
-    params.delete("reset");
+    if (!params.has(name)) return null;
+    const value = params.get(name);
+    params.delete(name);
     const qs = params.toString();
     const clean = (typeof pathname === "string" ? pathname : "") +
       (qs ? "?" + qs : "") + (typeof hash === "string" ? hash : "");
-    return { clean: clean || (href ? href.split("#")[0].split("?")[0] : "") };
+    return {
+      value: value === null ? "" : value,
+      clean: clean || (href ? href.split("#")[0].split("?")[0] : ""),
+    };
+  }
+
+  function replaceUrl(clean) {
+    try {
+      const hist = (window && window.history) ||
+        (typeof history !== "undefined" ? history : null);
+      if (hist && typeof hist.replaceState === "function") {
+        hist.replaceState(null, "", clean);
+        return true;
+      }
+    } catch (e) {}
+    return false;
   }
 
   function handleResetParam() {
-    const info = resetUrlInfo();
-    if (!info) return false;
+    const info = urlParamInfo("reset");
+    if (!info || info.value !== "true") return false;
     const store = getStorage();
     if (store) {
       try { store.removeItem(STORAGE_KEY); } catch (e) {}
     }
     const loc = currentLocation();
-    let replacedUrl = false;
-    try {
-      const hist = (window && window.history) ||
-        (typeof history !== "undefined" ? history : null);
-      if (hist && typeof hist.replaceState === "function") {
-        hist.replaceState(null, "", info.clean);
-        replacedUrl = true;
-      }
-    } catch (e) {}
+    const replacedUrl = replaceUrl(info.clean);
     try {
       if (replacedUrl && loc && typeof loc.reload === "function") loc.reload();
       else if (loc && typeof loc.replace === "function") loc.replace(info.clean);
@@ -5012,6 +5025,18 @@ globalThis.TDAI = {
       else if (ch === "?") { plain(); operand(); operand(); }
     }
     return out.join("");
+  }
+
+  // A ?code=... link: put the decoded script in the expert input and run
+  // it, then drop the argument from the address bar without reloading so
+  // a later reload restores the saved result instead of running it again.
+  function handleCodeParam() {
+    const info = urlParamInfo("code");
+    if (!info) return false;
+    replaceUrl(info.clean);
+    if (expertScript) expertScript.value = info.value;
+    runExpert();
+    return true;
   }
 
   function runExpert() {
@@ -6678,6 +6703,7 @@ globalThis.TDAI = {
   if (!resetRequested) restoreState();
   storageReady = !resetRequested;
   refresh();
+  if (!resetRequested) handleCodeParam();
   window.addEventListener("resize", () => { renderCanvas(); syncBanks(); });
 })();
 </script>

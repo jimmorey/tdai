@@ -408,9 +408,9 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.equal(titles.length, 10 + 2 + 10 + 13);
   });
 
-  it("the toolbar docks above the anim-speed bar with every group stacked and vertical titles on the left", () => {
-    // Markup: the toolbar left the stage; it sits in the right column,
-    // directly before #animbar (between the code and the speed bar).
+  it("the toolbar docks above the executed-instructions heading with every group stacked and vertical titles on the left", () => {
+    // Markup: the toolbar left the stage; it sits at the top of the right
+    // column, directly before #right-head.
     const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
     // Anchor every slice on a real element so a renamed or missing element
     // fails loudly here rather than making the comparisons below vacuous.
@@ -423,13 +423,14 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.ok(stage.includes('id="stage"'), "the stage slice is real");
     assert.ok(!stage.includes('id="toolbar"'), "the toolbar no longer floats over the stage");
     const toolbarAt = at('<div id="toolbar">');
-    assert.ok(toolbarAt > at('<div id="codewrap">'), "the toolbar follows the code");
-    assert.ok(toolbarAt < at('<div id="animbar">'), "the toolbar sits above the anim bar");
-    // CSS: a docked bar (border-top, not an absolutely-overlaid panel) whose
+    assert.ok(toolbarAt > at('<div id="right">'), "the toolbar is in the right column");
+    assert.ok(toolbarAt < at('<div id="right-head">'), "the toolbar sits above the executed-instructions heading");
+    assert.ok(toolbarAt < at('<div id="codewrap">'), "the toolbar sits above the code");
+    // CSS: a docked bar (border-bottom, not an absolutely-overlaid panel) whose
     // groups run one per line, so turns sits under polygons.
     assert.match(html, /#toolbar \{[^}]*flex-direction: column/);
     assert.doesNotMatch(html, /#toolbar \{[^}]*position: absolute/);
-    assert.match(html, /#toolbar \{[^}]*border-top: 1px solid #e5e7eb/);
+    assert.match(html, /#toolbar \{[^}]*border-bottom: 1px solid #e5e7eb/);
     // Each title runs vertically down the left-hand side of its rows
     // (spanning them, not a centred line above), left-justified.
     assert.match(html, /\.tb-label \{[^}]*grid-column: 1[^}]*grid-row: 1 \/ span 2/);
@@ -2676,5 +2677,51 @@ describe("TilePaint: localStorage persistence", () => {
     assert.deepEqual(p.tokens(), ["7"]);
     const q = mountPage({ storage });
     assert.deepEqual(q.tokens(), ["7"], "state saves and restores again after a reset");
+  });
+
+  it("?code=... runs the expert script, fills the input and drops the argument", () => {
+    const storage = memoryStorage();
+    const script = "4a xA4p{>+4A} xB>{+4B} xC4r+4C";
+    // What Python's urllib.parse.urlencode({"code": script}) produces:
+    // spaces become "+" and literal plus signs become "%2B".
+    const encoded = new URLSearchParams({ code: script }).toString();
+    assert.match(encoded, /%2B/, "the script's plus signs are percent-encoded");
+    assert.match(encoded, /\+/, "spaces are form-encoded");
+    const search = "?foo=1&" + encoded;
+    let replaced: any = null;
+    let reloaded = 0;
+    const location = {
+      search,
+      pathname: "/TilePaint.html",
+      hash: "#example",
+      reload: () => { reloaded++; },
+    };
+    const history = {
+      replaceState: (_s: any, _t: string, url: string) => { replaced = url; },
+    };
+    const p = mountPage({ storage, location, history });
+    assert.equal(reloaded, 0, "the page does not reload");
+    assert.equal(replaced, "/TilePaint.html?foo=1#example", "only code is dropped from the URL");
+    assert.equal(p.expertScript.value, script, "the expert input shows the decoded script");
+    assert.equal(p.expertError.hidden, true, "the script ran without an error");
+
+    // Let any expansion animation finish and capture this page's result.
+    const g = globalThis as any;
+    for (let k = 0; k < 50 && g.TilePaint.animating; k++) g.TilePaint.animTick();
+    const fromUrl = code(p);
+    assert.ok(fromUrl.length > 0, "the example produced instructions");
+
+    // Compare against running the same script through the expert button.
+    const ref = mountPage();
+    ref.expertScript.value = script;
+    ref.expertRun.dispatchEvent({ type: "click" });
+    for (let k = 0; k < 50 && g.TilePaint.animating; k++) g.TilePaint.animTick();
+    assert.equal(fromUrl, code(ref), "the URL script produced the same result");
+
+    // Reload from the clean URL: the saved state is restored without
+    // running code again.
+    const q = mountPage({ storage });
+    assert.equal(q.expertScript.value, script, "expert input is restored");
+    assert.equal(code(q), fromUrl, "the result is restored on reload");
   });
 });
