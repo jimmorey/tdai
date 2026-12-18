@@ -480,8 +480,15 @@ Press **Space** to jump straight to the end of a running animation
 "code" panel sets how long each step lasts (2 s down
 to 1 ms) and takes effect immediately, even mid-animation. The same animation
 runs when a bank command is entered with the keyboard, from the pending-bank
-prompt, or via the expert `run` box. Regenerate the page with
-`npm run tilepaint`.
+prompt, or via the expert `run` box. The example gallery on the right-hand
+side of the toolbar previews a saved example in a minicanvas, with `-` / `n`
+to step through examples, `h` to overlay the current example on the main
+canvas as white 0.6-opacity polygons with a thick black border until the next
+keystroke or action, and
+a quiet count of its instructions. The gallery persists in `localStorage` and
+can be replaced with a `?gallery=...` link (newline-separated examples,
+URL-encoded like `?code=...` and removed from the address bar after loading).
+Regenerate the page with `npm run tilepaint`.
 
 ## Roadmap
 

@@ -41,6 +41,12 @@
  *  - The expert panel keeps a saved list of example inputs, with new / add /
  *    remove and previous / next controls to the right of run; the list and
  *    selected entry persist in localStorage.
+ *  - The toolbar's right-hand example gallery shows a minicanvas preview of
+ *    the current example, - / n / h controls and its instruction count. The
+ *    examples persist in localStorage and can be replaced with ?gallery=...
+ *    (decoded with URLSearchParams, then removed from the URL); h overlays the
+ *    current example on the main canvas in white at 0.6 opacity with a thick
+ *    black border until the next keystroke or action.
  *  - The expert panel's geometry bar offers a "hyperbolic" checkbox that
  *    reveals a {p,q} menu, a visual side-length slider, an exact side-length
  *    box, and a cycle box; the value is the regular tiling's side length
@@ -153,9 +159,36 @@ const page = (script: string) => `<!DOCTYPE html>
      above the "code" heading (it used to float over the canvas). The
      groups are stacked in one column, led by the group titles. */
   #toolbar {
+    position: relative;
     flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start;
     gap: 3px; padding: 5px 14px 6px;
     border-bottom: 1px solid #e5e7eb; background: #fff; user-select: none;
+  }
+  /* Example gallery on the right-hand side of the toolbar: a large preview
+     of the current example, with its prev / next / help buttons and a quiet
+     count stacked underneath. */
+  #gallery {
+    position: absolute; right: 14px; top: 5px; bottom: 6px;
+    width: 170px; max-width: 46%;
+    display: flex; flex-direction: column; align-items: stretch; gap: 3px;
+  }
+  #gallery canvas {
+    display: block; flex: 1 1 auto; min-height: 0;
+    border: 1px solid #cbd5e1; border-radius: 5px; background: #fdfaf1;
+  }
+  #gallery-side { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 0 0 auto; }
+  #gallery-controls { display: flex; align-items: center; gap: 2px; }
+  .gallery-minor {
+    font: inherit; font-size: 10px; font-weight: 500; line-height: 1.2;
+    padding: 2px 6px; border: 1px solid #d1d5db; border-radius: 5px;
+    background: #f8fafc; color: #6b7280; cursor: pointer;
+  }
+  .gallery-minor:hover { background: #eef2f7; border-color: #cbd5e1; color: #374151; }
+  .gallery-minor:active { background: #e2e8f0; }
+  .gallery-minor:disabled { opacity: .45; cursor: default; }
+  #gallery-count {
+    font-size: 9px; font-weight: 500; letter-spacing: .04em;
+    color: #9ca3af; white-space: nowrap;
   }
   /* Each group is a block of button rows with its title running vertically
      down the left-hand side instead of a centred line above the buttons —
@@ -251,7 +284,7 @@ const page = (script: string) => `<!DOCTYPE html>
   /* ---- code side ---- */
   #right {
     flex: 0 0 auto; width: 380px; max-width: 46vw; display: flex; flex-direction: column;
-    background: var(--panel); border-left: 2px solid #d1d5db;
+    background: var(--panel); border-right: 2px solid #d1d5db;
   }
   #right-head {
     padding: 8px 14px 6px; font-size: 11px; letter-spacing: .08em;
@@ -373,17 +406,20 @@ const page = (script: string) => `<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div id="left">
-  <div id="banks"></div>
-  <div id="stage">
-    <canvas id="canvas"></canvas>
-    <div id="pending-bank" hidden></div>
-    <div id="empty-note">click a tile to jump to its code · drag a tile to paint a branch · drag empty space to start</div>
-    <div id="status"></div>
-  </div>
-</div>
 <div id="right">
-  <div id="toolbar"></div>
+  <div id="toolbar">
+    <div id="gallery" aria-label="example gallery">
+      <canvas id="gallery-canvas" width="64" height="44"></canvas>
+      <div id="gallery-side">
+        <div id="gallery-controls">
+          <button id="gallery-prev" class="gallery-minor" type="button" title="previous gallery example" aria-label="previous gallery example">-</button>
+          <button id="gallery-next" class="gallery-minor" type="button" title="next gallery example" aria-label="next gallery example">n</button>
+          <button id="gallery-help" class="gallery-minor" type="button" title="overlay this example on the canvas" aria-label="overlay this example on the canvas">h</button>
+        </div>
+        <span id="gallery-count" title="gallery example length">0</span>
+      </div>
+    </div>
+  </div>
   <div id="right-head">
     <div id="code-heading">
       <span id="code-title">code</span>
@@ -423,6 +459,15 @@ const page = (script: string) => `<!DOCTYPE html>
     <div id="expert-geometry"></div>
     <div id="expert-error" hidden></div>
     <textarea id="expert-script" spellcheck="false" placeholder="type a full tileDrive script..."></textarea>
+  </div>
+</div>
+<div id="left">
+  <div id="banks"></div>
+  <div id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="pending-bank" hidden></div>
+    <div id="empty-note">click a tile to jump to its code · drag a tile to paint a branch · drag empty space to start</div>
+    <div id="status"></div>
   </div>
 </div>
 <script>
@@ -474,6 +519,20 @@ const pageBodyRest = `
   // just restores the saved result.
   const STORAGE_KEY = "tilepaint.state.v1";
 
+  // The example gallery: a persisted list of simple tileDrive programs and
+  // the selected entry. ?gallery=... replaces the list (and saves it), just
+  // like ?code=... sets the expert input; the defaults apply until then.
+  const DEFAULT_GALLERY = [
+    "44444g>{5r5r>5}>>4g{4{4}<}g<33<33<33<33",
+    "4r>4r>4o4r>4o4o4r>4o4o4o4r>4oro4o4o44r",
+    "8p{{{8y}>>6p>45y}<<6p>45y}>>>>6b>{43<44}<<4344",
+    ">7l{<{<{<43443444}4344}44}{44}>{43<44}>43<443<444",
+    "4g4{>3<3}{<33}448i<<<{5y}>{5y}>{5y}>{5y}>{5y}>{5y}>{5y}>",
+  ];
+  const galleryList = DEFAULT_GALLERY.slice();
+  let galleryIndex = 0;
+  let galleryOverlay = false;
+
   function getStorage() {
     try {
       if (window && window.localStorage) return window.localStorage;
@@ -496,6 +555,44 @@ const pageBodyRest = `
       if (typeof location !== "undefined" && location) return location;
     } catch (e) {}
     return null;
+  }
+
+  // One or more query arguments and the page URL with them removed
+  // (pathname + remaining query + hash). Every occurrence of a named
+  // argument is collected, so repeated ?gallery=... links work too.
+  function urlParamsInfo(names) {
+    const loc = currentLocation();
+    if (!loc) return null;
+    let pathname = loc.pathname;
+    let search = loc.search;
+    let hash = loc.hash;
+    const href = typeof loc.href === "string" ? loc.href : "";
+    if ((typeof pathname !== "string" || typeof search !== "string") && href) {
+      try {
+        const u = new URL(href);
+        if (typeof pathname !== "string") pathname = u.pathname;
+        if (typeof search !== "string") search = u.search;
+        if (typeof hash !== "string") hash = u.hash;
+      } catch (e) {}
+    }
+    if (typeof search !== "string") search = "";
+    const params = new URLSearchParams(search);
+    const values = {};
+    let found = false;
+    for (const name of names) {
+      if (!params.has(name)) continue;
+      found = true;
+      values[name] = params.getAll(name);
+      params.delete(name);
+    }
+    if (!found) return null;
+    const qs = params.toString();
+    const clean = (typeof pathname === "string" ? pathname : "") +
+      (qs ? "?" + qs : "") + (typeof hash === "string" ? hash : "");
+    return {
+      values: values,
+      clean: clean || (href ? href.split("#")[0].split("?")[0] : ""),
+    };
   }
 
   // The value of a query argument and the page URL with that argument
@@ -569,6 +666,13 @@ const pageBodyRest = `
   const codeCount = document.getElementById("code-count");
   const codeCut = document.getElementById("code-cut");
   const codePaste = document.getElementById("code-paste");
+  const galleryEl = document.getElementById("gallery");
+  const galleryCanvas = document.getElementById("gallery-canvas");
+  const galleryPrev = document.getElementById("gallery-prev");
+  const galleryNext = document.getElementById("gallery-next");
+  const galleryHelp = document.getElementById("gallery-help");
+  const galleryCount = document.getElementById("gallery-count");
+  const galleryCtx = galleryCanvas ? galleryCanvas.getContext("2d") : null;
   const statusEl = document.getElementById("status");
   const emptyNote = document.getElementById("empty-note");
   const readout = document.getElementById("readout");
@@ -649,6 +753,8 @@ const pageBodyRest = `
         expertScript: expertScript ? expertScript.value : "",
         expertList: expertList.slice(),
         expertIndex: expertIndex,
+        galleryList: galleryList.slice(),
+        galleryIndex: galleryIndex,
         expertOpen: !!(expertPanel && expertPanel.classList.contains("is-open")),
         hyperbolic: !!(hyperbolicCheckbox && hyperbolicCheckbox.checked),
         hyperbolicConfig: hyperbolicSelect ? hyperbolicSelect.value : "manual",
@@ -695,6 +801,15 @@ const pageBodyRest = `
       const idx = saved.expertIndex;
       expertIndex = Number.isInteger(idx) && idx >= 0 && idx < expertList.length ? idx : -1;
     }
+    if (Array.isArray(saved.galleryList)) {
+      const items = saved.galleryList.filter((item) => typeof item === "string" && item.length > 0);
+      if (items.length) {
+        galleryList.length = 0;
+        for (const item of items) galleryList.push(item);
+        const gi = saved.galleryIndex;
+        galleryIndex = Number.isInteger(gi) && gi >= 0 && gi < galleryList.length ? gi : 0;
+      }
+    }
     if (expertPanel && expertToggle && saved.expertOpen) {
       expertPanel.classList.add("is-open");
       expertToggle.classList.add("is-on");
@@ -735,14 +850,10 @@ const pageBodyRest = `
     }
   }
 
-  // Frame a world bbox (plus the origin seed) into the mini canvas and run
+  // Frame a world bbox (plus the origin seed) into a mini canvas and run
   // fn with a scale / offset mapper, like the main canvas' framing.
-  function withBankView(slot, boxes, fn) {
-    const cv = slot.canvas, g = slot.ctx;
+  function withMiniView(cv, g, wCss, hCss, boxes, fn) {
     const dpr = window.devicePixelRatio || 1;
-    const unused = slot.wrap.classList.contains("unused");
-    const wCss = unused ? 30 : 64;
-    const hCss = unused ? 18 : 44;
     if (cv.width !== Math.round(wCss * dpr) || cv.height !== Math.round(hCss * dpr)) {
       cv.width = Math.round(wCss * dpr); cv.height = Math.round(hCss * dpr);
       cv.style.width = wCss + "px"; cv.style.height = hCss + "px";
@@ -763,6 +874,15 @@ const pageBodyRest = `
     const ox = wCss / 2, oy = hCss / 2;
     const toPx = (p) => [ox + (p.x - cx) * scale, oy - (p.y - cy) * scale];
     fn({ g, toPx });
+  }
+
+  // Frame a world bbox (plus the origin seed) into the bank mini canvas and
+  // run fn with a scale / offset mapper, like the main canvas' framing.
+  function withBankView(slot, boxes, fn) {
+    const unused = slot.wrap.classList.contains("unused");
+    const wCss = unused ? 30 : 64;
+    const hCss = unused ? 18 : 44;
+    withMiniView(slot.canvas, slot.ctx, wCss, hCss, boxes, fn);
   }
 
   function drawBankPreview(slot, content) {
@@ -811,6 +931,154 @@ const pageBodyRest = `
       }
     });
     wrap.title = "bank " + slot.letter + ": " + content + " — click to run it here";
+  }
+
+  // ---- Example gallery ----------------------------------------------
+  // Run a gallery example with the page's own simple-language interpreter
+  // and return its stored polygons, or null when the example is broken.
+  function galleryPolys(script) {
+    try {
+      const m = interpret(simpleTokens(String(script || "")).join(""));
+      return m.set ? [...m.set] : [];
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function updateGalleryCount() {
+    if (!galleryCount) return;
+    const script = galleryList[galleryIndex] || "";
+    galleryCount.textContent = String(simpleTokens(script).length);
+  }
+
+  // Size the gallery preview to the space the toolbar gives it, leaving a
+  // small strip underneath for the control buttons and the count.
+  function galleryCanvasSize() {
+    let w = 64, h = 44;
+    if (galleryEl) {
+      const availW = galleryEl.clientWidth || 0;
+      const availH = galleryEl.clientHeight || 0;
+      if (availW > 0) w = availW;
+      if (availH > 0) h = Math.max(44, availH - 44);
+    }
+    w = Math.max(64, Math.min(180, Math.floor(w)));
+    h = Math.max(44, Math.min(230, Math.floor(h)));
+    return { w: w, h: h };
+  }
+
+  function renderGallery() {
+    updateGalleryCount();
+    if (galleryPrev) galleryPrev.disabled = galleryList.length === 0;
+    if (galleryNext) galleryNext.disabled = galleryList.length === 0;
+    if (galleryHelp) galleryHelp.disabled = galleryList.length === 0;
+    if (!galleryCanvas || !galleryCtx) return;
+    const script = galleryList[galleryIndex] || "";
+    galleryCanvas.title = galleryList.length
+      ? "gallery example " + (galleryIndex + 1) + " of " + galleryList.length +
+        (script ? ": " + script : "")
+      : "gallery is empty";
+    const size = galleryCanvasSize();
+    const polys = galleryPolys(script);
+    if (!polys) {
+      withMiniView(galleryCanvas, galleryCtx, size.w, size.h, [], ({ g }) => {
+        g.fillStyle = "#ef4444";
+        g.beginPath(); g.arc(size.w / 2, size.h / 2, 3.5, 0, Math.PI * 2); g.fill();
+      });
+      return;
+    }
+    const boxes = polys.map((p) => p.bbox);
+    withMiniView(galleryCanvas, galleryCtx, size.w, size.h, boxes, ({ g, toPx }) => {
+      for (const poly of polys) {
+        const vs = poly.vertices.map(toPx);
+        g.beginPath();
+        g.moveTo(vs[0][0], vs[0][1]);
+        for (let k = 1; k < vs.length; k++) g.lineTo(vs[k][0], vs[k][1]);
+        if (poly.n > 2) g.closePath();
+        const col = cssColour(poly.colour);
+        if (poly.n === 2) {
+          g.strokeStyle = col; g.lineWidth = 1; g.stroke();
+        } else {
+          g.fillStyle = col; g.fill();
+          g.strokeStyle = "rgba(0,0,0,0.3)"; g.lineWidth = 0.75; g.stroke();
+        }
+      }
+    });
+  }
+
+  function dismissGalleryOverlay() {
+    if (!galleryOverlay) return false;
+    galleryOverlay = false;
+    return true;
+  }
+
+  function showGalleryHelp() {
+    if (!galleryList.length) return;
+    galleryOverlay = true;
+    renderCanvas();
+  }
+
+  function toggleGalleryHelp() {
+    if (galleryOverlay) {
+      galleryOverlay = false;
+      renderCanvas();
+    } else {
+      showGalleryHelp();
+    }
+  }
+
+  function selectGallery(index) {
+    if (!galleryList.length) return;
+    const n = galleryList.length;
+    galleryIndex = ((index % n) + n) % n;
+    if (dismissGalleryOverlay()) renderCanvas();
+    renderGallery();
+    saveState();
+  }
+
+  function prevGallery() { selectGallery(galleryIndex - 1); }
+  function nextGallery() { selectGallery(galleryIndex + 1); }
+
+  // Parse the ?gallery= argument into a list of examples. Newline-separated
+  // is the canonical form (Python urllib.parse.urlencode encodes it as
+  // %0A); a JSON array, repeated gallery parameters, and comma/pipe-separated
+  // single strings are also accepted so links are forgiving.
+  function parseGalleryItems(raw) {
+    let text = String(raw == null ? "" : raw);
+    const trimmed = text.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const arr = JSON.parse(trimmed);
+        if (Array.isArray(arr)) {
+          return arr.filter((s) => typeof s === "string")
+            .map((s) => s.trim()).filter((s) => s.length > 0);
+        }
+      } catch (e) {}
+    }
+    let parts;
+    if (/[\\r\\n]/.test(text)) parts = text.split(/\\r?\\n/);
+    else if (text.indexOf("|") >= 0) parts = text.split("|");
+    else if (text.indexOf(",") >= 0) parts = text.split(",");
+    else parts = [text];
+    return parts.map((s) => s.trim()).filter((s) => s.length > 0);
+  }
+
+  function applyGalleryParam(values) {
+    let items = [];
+    for (const value of values) items = items.concat(parseGalleryItems(value));
+    if (!items.length) return;
+    galleryList.length = 0;
+    for (const item of items) galleryList.push(item);
+    galleryIndex = 0;
+    if (dismissGalleryOverlay()) renderCanvas();
+    renderGallery();
+    saveState();
+  }
+
+  function buildGallery() {
+    if (galleryPrev) galleryPrev.addEventListener("click", () => { prevGallery(); });
+    if (galleryNext) galleryNext.addEventListener("click", () => { nextGallery(); });
+    if (galleryHelp) galleryHelp.addEventListener("click", () => { toggleGalleryHelp(); });
+    renderGallery();
   }
 
   // The simple-language tokens the editor understands and shows (the code
@@ -1195,6 +1463,8 @@ const pageBodyRest = `
   function refresh() {
     codeEl.innerHTML = "";
     statusEl.classList.remove("error");
+    // Any edit or other action dismisses the gallery help overlay.
+    galleryOverlay = false;
     try {
       model = interpret(drawnScript());
     } catch (err) {
@@ -1206,6 +1476,7 @@ const pageBodyRest = `
     updateCodeCount();
     renderStatus();
     syncBanks();
+    renderGallery();
     saveState();
   }
 
@@ -1378,7 +1649,11 @@ const pageBodyRest = `
     drawGrid();
 
     const set = model.set;
-    if (!set) { emptyNote.style.opacity = tokens.length ? "0" : "1"; return; }
+    if (!set) {
+      if (galleryOverlay) drawGalleryOverlay();
+      emptyNote.style.opacity = tokens.length ? "0" : "1";
+      return;
+    }
 
     // Stored tiles.
     for (const poly of set) {
@@ -1392,6 +1667,11 @@ const pageBodyRest = `
         ctx.strokeStyle = "rgba(0,0,0,0.3)"; ctx.lineWidth = 2; ctx.stroke();
       }
     }
+
+    // Gallery help: overlay the current example as white translucent
+    // polygons on top of the main canvas so the user's own pattern shows
+    // through. Cleared by the next keystroke or action.
+    if (galleryOverlay) drawGalleryOverlay();
 
     // Seed line while hovering empty space: where a first-tile drag grows from.
     if (dragHover && !drag) drawSeedLine();
@@ -1428,6 +1708,27 @@ const pageBodyRest = `
     drawCaretHighlight();
 
     emptyNote.style.opacity = (set.size === 0 && tokens.length === 0) ? "1" : "0";
+  }
+
+  // Draw the gallery's current example over the main canvas in white at
+  // 0.6 opacity with a thick black border, using the main canvas's own
+  // world-to-screen view so it lines up with the user's pattern and still
+  // lets it show through.
+  function drawGalleryOverlay() {
+    if (!galleryList.length) return;
+    const polys = galleryPolys(galleryList[galleryIndex] || "");
+    if (!polys || !polys.length) return;
+    ctx.save();
+    ctx.globalAlpha = 0.6;
+    for (const poly of polys) {
+      tracePath(poly);
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#000000";
+      if (poly.n > 2) ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   function drawGrid() {
@@ -1900,6 +2201,7 @@ const pageBodyRest = `
   }
 
   function selectExpert(index) {
+    if (dismissGalleryOverlay()) renderCanvas();
     expertIndex = index;
     if (expertIndex >= 0 && expertIndex < expertList.length && expertScript) {
       expertScript.value = expertList[expertIndex];
@@ -1910,6 +2212,7 @@ const pageBodyRest = `
   }
 
   function newExpert() {
+    if (dismissGalleryOverlay()) renderCanvas();
     expertIndex = -1;
     if (expertScript) expertScript.value = "";
     clearError();
@@ -1918,6 +2221,7 @@ const pageBodyRest = `
   }
 
   function addExpert() {
+    if (dismissGalleryOverlay()) renderCanvas();
     if (!expertScript) return;
     if (expertIndex >= 0 && expertIndex < expertList.length) {
       expertList[expertIndex] = expertScript.value;
@@ -1930,6 +2234,7 @@ const pageBodyRest = `
   }
 
   function removeExpert() {
+    if (dismissGalleryOverlay()) renderCanvas();
     if (expertIndex < 0 || expertIndex >= expertList.length) return;
     expertList.splice(expertIndex, 1);
     if (expertList.length === 0) {
@@ -1972,6 +2277,7 @@ const pageBodyRest = `
   }
 
   function toggleExpert() {
+    if (dismissGalleryOverlay()) renderCanvas();
     const open = !expertPanel.classList.contains("is-open");
     expertPanel.classList.toggle("is-open", open);
     expertToggle.classList.toggle("is-on", open);
@@ -2024,15 +2330,19 @@ const pageBodyRest = `
     return out.join("");
   }
 
-  // A ?code=... link: put the decoded script in the expert input and run
-  // it, then drop the argument from the address bar without reloading so
-  // a later reload restores the saved result instead of running it again.
-  function handleCodeParam() {
-    const info = urlParamInfo("code");
+  // URL arguments: ?gallery=... replaces and saves the example gallery,
+  // and ?code=... puts the decoded script in the expert input and runs it.
+  // Both arguments are dropped from the address bar without reloading so a
+  // later reload restores the saved result instead of applying them again.
+  function handleUrlParams() {
+    const info = urlParamsInfo(["gallery", "code"]);
     if (!info) return false;
     replaceUrl(info.clean);
-    if (expertScript) expertScript.value = info.value;
-    runExpert();
+    if (info.values.gallery) applyGalleryParam(info.values.gallery);
+    if (info.values.code) {
+      if (expertScript) expertScript.value = info.values.code[info.values.code.length - 1];
+      runExpert();
+    }
     return true;
   }
 
@@ -3121,6 +3431,8 @@ const pageBodyRest = `
         title: "undo the last interactive instruction — key " + JSON.stringify("z") },
     ];
     toolbarEl.appendChild(toolGroup("commands", cmds, cmdsOps, cmdsRow3));
+    // Re-attach the static gallery markup after clearing the toolbar.
+    if (galleryEl) toolbarEl.appendChild(galleryEl);
     trailButton = trailSpec.el;
     updateToolbar();
   }
@@ -3184,6 +3496,8 @@ const pageBodyRest = `
   });
 
   dragLayer.addEventListener("pointerdown", (ev) => {
+    // A canvas press is an action: remove any gallery help overlay.
+    if (dismissGalleryOverlay()) renderCanvas();
     // The click's default would take focus off the breadcrumb input; keep
     // it, so that a click or drag is the next action rather than a blur.
     if (ev.preventDefault) ev.preventDefault();
@@ -3388,6 +3702,10 @@ const pageBodyRest = `
   // the code-panel click handler (inside renderCode) can set it too.
   let keystroke = false;
   window.addEventListener("keydown", (e) => {
+    // Any keystroke dismisses the gallery help overlay (the h key below
+    // opens it again only when it was not already showing).
+    const hadGalleryOverlay = galleryOverlay;
+    if (hadGalleryOverlay) { galleryOverlay = false; renderCanvas(); }
     // Keys typed in the expert textarea (or any text field) belong to that
     // field, not the code editor.
     const t = e.target;
@@ -3414,6 +3732,11 @@ const pageBodyRest = `
       pendingBankKey(k, e.code, e.shiftKey);
       return;
     }
+    // Gallery controls: h toggles the help overlay, - / n step through the
+    // saved examples. None of these characters is a simple-language token.
+    if (k === "h" && !hadGalleryOverlay) { e.preventDefault(); showGalleryHelp(); return; }
+    if (k === "-") { e.preventDefault(); if (!e.repeat) prevGallery(); return; }
+    if (k === "n" || k === "N") { e.preventDefault(); if (!e.repeat) nextGallery(); return; }
     if (k === "ArrowLeft") { e.preventDefault(); moveCursor(-1); return; }
     if (k === "ArrowRight") { e.preventDefault(); moveCursor(1); return; }
     if (k === "ArrowUp") { e.preventDefault(); moveCursorUpDown(-1); return; }
@@ -3525,6 +3848,7 @@ const pageBodyRest = `
     // field: let the browser paste it and keep the code editor out of it.
     const t = e.target;
     if (t === expertScript || (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT"))) return;
+    if (dismissGalleryOverlay()) renderCanvas();
     const text = (e.clipboardData || window.clipboardData).getData("text") || "";
     const ok = pastedTokens(text);
     if (!ok) return;
@@ -3584,6 +3908,7 @@ const pageBodyRest = `
   }
 
   function cutCode() {
+    if (dismissGalleryOverlay()) renderCanvas();
     if (!tokens.length) return;
     const text = tokens.join("");
     copyTextToClipboard(text).then((ok) => {
@@ -3600,6 +3925,7 @@ const pageBodyRest = `
   }
 
   function pasteCode() {
+    if (dismissGalleryOverlay()) renderCanvas();
     const clip = clipboardApi();
     if (!clip || typeof clip.readText !== "function") return;
     try {
@@ -3751,6 +4077,12 @@ const pageBodyRest = `
     normalizeExpertBanks: (s) => normalizeExpertBanks(s),
     get expertList() { return expertList.slice(); },
     get expertIndex() { return expertIndex; },
+    // Example-gallery helpers for the DOM tests.
+    get galleryList() { return galleryList.slice(); },
+    get galleryIndex() { return galleryIndex; },
+    get galleryOverlay() { return galleryOverlay; },
+    galleryPolys: (script) => galleryPolys(script),
+    galleryItems: (raw) => parseGalleryItems(raw),
     // Bank panel hooks for the DOM tests.
     get bankCount() { return bankEl.children.length; },
     bankTitle: (L) => bankSlots[LETTERS.indexOf(L)].wrap.title,
@@ -3808,9 +4140,10 @@ const pageBodyRest = `
   if (!resetRequested) restoreState();
   updateExpertListControls();
   storageReady = !resetRequested;
+  buildGallery();
   refresh();
-  if (!resetRequested) handleCodeParam();
-  window.addEventListener("resize", () => { renderCanvas(); syncBanks(); });
+  if (!resetRequested) handleUrlParams();
+  window.addEventListener("resize", () => { renderCanvas(); syncBanks(); renderGallery(); });
 })();`;
 
 const outPath = rootUrl("TilePaint.html");

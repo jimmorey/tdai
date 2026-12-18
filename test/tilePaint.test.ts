@@ -71,13 +71,30 @@ class StubEl {
     return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight };
   }
   setPointerCapture(): void {}
-  getContext(): any {
+  ctx: any = null;
+  getContext(_kind?: string): any {
+    if (this.ctx) return this.ctx;
     const noop = () => {};
-    return {
+    const ctx: any = {
+      fillOps: [] as any[],
+      strokeOps: [] as any[],
+      _stack: [] as any[],
       setTransform: noop, beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop,
-      fill: noop, stroke: noop, fillRect: noop, clearRect: noop, arc: noop, clip: noop,
-      save: noop, restore: noop, setLineDash: noop,
+      fill() { this.fillOps.push({ fillStyle: this.fillStyle, globalAlpha: this.globalAlpha }); },
+      stroke() { this.strokeOps.push({ strokeStyle: this.strokeStyle, globalAlpha: this.globalAlpha, lineWidth: this.lineWidth }); },
+      fillRect: noop, clearRect: noop, arc: noop, clip: noop,
+      save() {
+        this._stack.push({ fillStyle: this.fillStyle, strokeStyle: this.strokeStyle,
+          globalAlpha: this.globalAlpha, lineWidth: this.lineWidth });
+      },
+      restore() {
+        const s = this._stack.pop();
+        if (s) Object.assign(this, s);
+      },
+      setLineDash: noop,
     };
+    this.ctx = ctx;
+    return ctx;
   }
   querySelector(sel: string): StubEl | null {
     if (sel === ".caret") {
@@ -104,6 +121,12 @@ type Page = {
   codeCut: StubEl;
   codePaste: StubEl;
   codeCount: StubEl;
+  gallery: StubEl;
+  galleryCanvas: StubEl;
+  galleryPrev: StubEl;
+  galleryNext: StubEl;
+  galleryHelp: StubEl;
+  galleryCount: StubEl;
   expertToggle: StubEl;
   expertPanel: StubEl;
   expertRun: StubEl;
@@ -174,6 +197,7 @@ function mountPage(opts: MountOptions = {}): Page {
     "canvas", "stage", "code", "codewrap", "status", "empty-note", "readout",
     "toolbar", "banks", "pending-bank",
     "right-head", "code-title", "code-cut", "code-paste", "code-count",
+    "gallery", "gallery-canvas", "gallery-prev", "gallery-next", "gallery-help", "gallery-count",
     "expert-toggle", "expert-panel", "expert-head", "expert-run",
     "expert-prev", "expert-next", "expert-new", "expert-add", "expert-remove",
     "expert-script", "expert-error", "expert-geometry",
@@ -248,6 +272,12 @@ function mountPage(opts: MountOptions = {}): Page {
     codeCut: els.get("code-cut")!,
     codePaste: els.get("code-paste")!,
     codeCount: els.get("code-count")!,
+    gallery: els.get("gallery")!,
+    galleryCanvas: els.get("gallery-canvas")!,
+    galleryPrev: els.get("gallery-prev")!,
+    galleryNext: els.get("gallery-next")!,
+    galleryHelp: els.get("gallery-help")!,
+    galleryCount: els.get("gallery-count")!,
     expertToggle: els.get("expert-toggle")!,
     expertPanel: els.get("expert-panel")!,
     expertRun: els.get("expert-run")!,
@@ -296,7 +326,7 @@ function scaleOf(p: Page): number {
 describe("TilePaint page: { inserts both brackets; empty {} only drops when the caret is outside", () => {
   it("the clear button sits in the commands group with a dark c and a grey rest", () => {
     const p = mountPage();
-    const groups = p.toolbar.children;
+    const groups = p.toolbar.children.filter((g) => g.className.includes("tb-group"));
     const commands = groups[3];
     assert.equal(commands.children[0].textContent, "commands");
     const btns = commands.children.slice(1).flatMap((r) => r.children);
@@ -339,7 +369,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
   it("the backspace button deletes the character before the caret", () => {
     const p = mountPage();
     // It shares the commands group's last row with clear and is titled for the key.
-    const groups = p.toolbar.children;
+    const groups = p.toolbar.children.filter((g) => g.className.includes("tb-group"));
     const commandRows = groups[3].children.slice(1);
     assert.deepEqual(commandRows.map((r) => r.children.length), [5, 5, 3]);
     assert.ok(commandRows[2].children.some((b) => b.className.includes("tb-backspace")));
@@ -392,7 +422,7 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
 
   it("rows hold five buttons, and the turns sit in their own group under polygons", () => {
     const p = mountPage();
-    const groups = p.toolbar.children;
+    const groups = p.toolbar.children.filter((g) => g.className.includes("tb-group"));
     const labels = groups.map((g) => g.children[0].textContent);
     assert.deepEqual(labels, ["polygons", "turns", "colours", "commands"]);
     for (const g of groups) {
@@ -431,8 +461,9 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
   });
 
   it("the toolbar docks above the executed-instructions heading with every group stacked and vertical titles on the left", () => {
-    // Markup: the toolbar left the stage; it sits at the top of the right
-    // column, directly before #right-head.
+    // Markup: the code panel (#right) is on the left and the canvas panel
+    // (#left) is on the right; the toolbar sits at the top of the code column,
+    // directly before #right-head.
     const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
     // Anchor every slice on a real element so a renamed or missing element
     // fails loudly here rather than making the comparisons below vacuous.
@@ -441,11 +472,17 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
       assert.ok(i >= 0, "the page has " + marker);
       return i;
     };
-    const stage = html.slice(at("<body>"), at('<div id="right">'));
+    const rightAt = at('<div id="right">');
+    const leftAt = at('<div id="left">');
+    assert.ok(rightAt < leftAt, "the code panel is on the left and the canvas panel on the right");
+    assert.match(html, /#right \{[^}]*border-right: 2px solid #d1d5db/);
+    const codePanel = html.slice(rightAt, leftAt);
+    const stage = html.slice(leftAt, at("<script>"));
+    assert.ok(codePanel.includes('id="toolbar"'), "the toolbar is in the code panel");
     assert.ok(stage.includes('id="stage"'), "the stage slice is real");
     assert.ok(!stage.includes('id="toolbar"'), "the toolbar no longer floats over the stage");
     const toolbarAt = at('<div id="toolbar">');
-    assert.ok(toolbarAt > at('<div id="right">'), "the toolbar is in the right column");
+    assert.ok(toolbarAt > rightAt, "the toolbar is in the code panel");
     assert.ok(toolbarAt < at('<div id="right-head">'), "the toolbar sits above the executed-instructions heading");
     assert.ok(toolbarAt < at('<div id="codewrap">'), "the toolbar sits above the code");
     // CSS: a docked bar (border-bottom, not an absolutely-overlaid panel) whose
@@ -460,7 +497,9 @@ describe("TilePaint page: { inserts both brackets; empty {} only drops when the 
     assert.match(html, /\.tb-label \{[^}]*writing-mode: vertical-rl[^}]*text-align: left/);
     // The groups keep their order in the DOM: polygons first, turns next.
     const p = mountPage();
-    assert.deepEqual(p.toolbar.children.map((g) => g.children[0].textContent),
+    assert.deepEqual(
+      p.toolbar.children.filter((g) => g.className.includes("tb-group"))
+        .map((g) => g.children[0].textContent),
       ["polygons", "turns", "colours", "commands"]);
   });
 
@@ -3046,5 +3085,162 @@ describe("TilePaint page: code header cut, paste and instruction count", () => {
     assert.equal(prevented, true, "the editor paste is handled");
     assert.equal(code(p), "4p{3{4}}");
     assert.equal(p.error(), null);
+  });
+});
+
+describe("TilePaint page: example gallery", () => {
+  const DEFAULT_GALLERY = [
+    "44444g>{5r5r>5}>>4g{4{4}<}g<33<33<33<33",
+    "4r>4r>4o4r>4o4o4r>4o4o4o4r>4oro4o4o44r",
+    "8p{{{8y}>>6p>45y}<<6p>45y}>>>>6b>{43<44}<<4344",
+    ">7l{<{<{<43443444}4344}44}{44}>{43<44}>43<443<444",
+    "4g4{>3<3}{<33}448i<<<{5y}>{5y}>{5y}>{5y}>{5y}>{5y}>{5y}>",
+  ];
+  function memoryStorage() {
+    const map = new Map<string, string>();
+    return {
+      getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+      setItem: (k: string, v: string) => { map.set(k, String(v)); },
+      removeItem: (k: string) => { map.delete(k); },
+      clear: () => { map.clear(); },
+      get length() { return map.size; },
+    };
+  }
+
+  it("sits on the right of the toolbar with a minicanvas, -/n/h buttons and a quiet count", () => {
+    const html = readFileSync(new URL("../../TilePaint.html", import.meta.url), "utf8");
+    const start = html.indexOf('<div id="toolbar">');
+    const end = html.indexOf('<div id="right-head">');
+    assert.ok(start >= 0 && end > start, "the toolbar is in the markup");
+    const toolbar = html.slice(start, end);
+    assert.ok(toolbar.includes('id="gallery"'), "the gallery lives inside the toolbar");
+    assert.match(toolbar, /<canvas id="gallery-canvas"/);
+    assert.match(toolbar, /id="gallery-prev"[^>]*>-<\/button>/);
+    assert.match(toolbar, /id="gallery-next"[^>]*>n<\/button>/);
+    assert.match(toolbar, /id="gallery-help"[^>]*>h<\/button>/);
+    assert.ok(toolbar.indexOf('id="gallery-canvas"') < toolbar.indexOf('id="gallery-controls"'),
+      "the buttons sit under the minicanvas in the markup");
+    assert.match(html, /#gallery \{[^}]*flex-direction: column/);
+    assert.match(html, /#gallery \{[^}]*right: 14px/);
+    assert.match(html, /#gallery \{[^}]*width: 170px/);
+    assert.match(html, /#gallery-count \{[^}]*font-size: 9px[^}]*color: #9ca3af/);
+    assert.match(html, /\.gallery-minor \{[^}]*font-size: 10px[^}]*color: #6b7280/);
+
+    const p = mountPage();
+    const g = globalThis as any;
+    assert.deepEqual(g.TilePaint.galleryList, DEFAULT_GALLERY);
+    assert.equal(g.TilePaint.galleryIndex, 0);
+    assert.equal(p.galleryCount.textContent, "39");
+    assert.equal(p.galleryCanvas.title, "gallery example 1 of 5: " + DEFAULT_GALLERY[0]);
+    assert.ok(!p.galleryCount.textContent.includes("instruction"), "the count is just the number");
+    assert.ok(p.toolbar.children.includes(p.gallery), "the gallery is attached to the toolbar");
+    assert.equal(p.galleryCanvas.width, 180, "the preview fills the available width");
+    assert.equal(p.galleryCanvas.height, 230, "the preview fills the available height");
+  });
+
+  it("steps through the examples with - and n and persists the list and index", () => {
+    const storage = memoryStorage();
+    const p = mountPage({ storage });
+    const g = globalThis as any;
+    p.galleryNext.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.galleryIndex, 1);
+    assert.equal(p.galleryCount.textContent, "38");
+    p.galleryNext.dispatchEvent({ type: "click" });
+    assert.equal(p.galleryCount.textContent, "46");
+    p.galleryPrev.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.galleryIndex, 1);
+    p.galleryPrev.dispatchEvent({ type: "click" });
+    p.galleryPrev.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.galleryIndex, 4, "previous wraps around to the last example");
+    assert.equal(p.galleryCount.textContent, "56");
+    p.galleryNext.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.galleryIndex, 0, "next wraps back to the first");
+
+    // Keyboard shortcuts do the same and are not code tokens.
+    p.key("n");
+    assert.equal(g.TilePaint.galleryIndex, 1);
+    assert.equal(code(p), "");
+    p.key("-");
+    assert.equal(g.TilePaint.galleryIndex, 0);
+    assert.equal(code(p), "");
+
+    p.galleryNext.dispatchEvent({ type: "click" });
+    const raw = JSON.parse(storage.getItem("tilepaint.state.v1")!);
+    assert.deepEqual(raw.galleryList, DEFAULT_GALLERY);
+    assert.equal(raw.galleryIndex, 1);
+
+    const q = mountPage({ storage });
+    assert.deepEqual(g.TilePaint.galleryList, DEFAULT_GALLERY);
+    assert.equal(g.TilePaint.galleryIndex, 1, "the selected example is restored");
+    assert.equal(q.galleryCount.textContent, "38");
+  });
+
+  it("?gallery=... replaces and saves the examples, then drops the argument", () => {
+    const storage = memoryStorage();
+    const examples = ["4r>4r", "5b{3}"];
+    // What Python's urllib.parse.urlencode({"gallery": "\n".join(examples)})
+    // produces: newlines are percent-encoded.
+    const encoded = new URLSearchParams({ gallery: examples.join("\n") }).toString();
+    assert.match(encoded, /%0A/);
+    let replaced: any = null;
+    let reloaded = 0;
+    const location = {
+      search: "?foo=1&" + encoded,
+      pathname: "/TilePaint.html",
+      hash: "#gallery",
+      reload: () => { reloaded++; },
+    };
+    const history = {
+      replaceState: (_s: any, _t: string, url: string) => { replaced = url; },
+    };
+    const p = mountPage({ storage, location, history });
+    const g = globalThis as any;
+    assert.equal(reloaded, 0, "the page does not reload");
+    assert.equal(replaced, "/TilePaint.html?foo=1#gallery", "only gallery is dropped from the URL");
+    assert.deepEqual(g.TilePaint.galleryList, examples);
+    assert.equal(g.TilePaint.galleryIndex, 0);
+    assert.equal(p.galleryCount.textContent, "5");
+    assert.equal(p.galleryCanvas.title, "gallery example 1 of 2: 4r>4r");
+
+    const raw = JSON.parse(storage.getItem("tilepaint.state.v1")!);
+    assert.deepEqual(raw.galleryList, examples, "the URL gallery is saved");
+    const q = mountPage({ storage });
+    assert.deepEqual(g.TilePaint.galleryList, examples, "the URL gallery is restored");
+    assert.equal(q.galleryCount.textContent, "5");
+  });
+
+  it("h overlays the current example as white 0.6-opacity polygons with thick black borders until the next action", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    const ctx = p.canvas.getContext("2d");
+    p.galleryHelp.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.galleryOverlay, true);
+    const white = ctx.fillOps.filter((op: any) => op.fillStyle === "#ffffff" && op.globalAlpha === 0.6);
+    assert.equal(white.length, 19, "the first example's 19 polygons are overlaid white at 0.6");
+    const borders = ctx.strokeOps.filter((op: any) =>
+      op.strokeStyle === "#000000" && op.globalAlpha === 0.6 && op.lineWidth >= 3);
+    assert.equal(borders.length, 19, "each overlay polygon has a thick black border");
+
+    // Another keystroke removes the overlay and still drives the editor.
+    ctx.fillOps.length = 0;
+    ctx.strokeOps.length = 0;
+    p.key("4");
+    assert.equal(g.TilePaint.galleryOverlay, false);
+    assert.equal(code(p), "4");
+    assert.equal(ctx.fillOps.filter((op: any) => op.fillStyle === "#ffffff" && op.globalAlpha === 0.6).length, 0);
+    assert.equal(ctx.strokeOps.filter((op: any) => op.strokeStyle === "#000000" && op.lineWidth >= 3).length, 0);
+
+    // A canvas action removes it too.
+    p.galleryHelp.dispatchEvent({ type: "click" });
+    assert.equal(g.TilePaint.galleryOverlay, true);
+    p.pointer("pointerdown", 10, 10);
+    assert.equal(g.TilePaint.galleryOverlay, false);
+    p.pointer("pointerup", 10, 10);
+
+    // The h key opens it as well, and pressing h again dismisses it.
+    p.key("h");
+    assert.equal(g.TilePaint.galleryOverlay, true);
+    p.key("h");
+    assert.equal(g.TilePaint.galleryOverlay, false);
   });
 });
