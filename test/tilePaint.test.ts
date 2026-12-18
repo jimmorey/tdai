@@ -2132,12 +2132,26 @@ describe("TilePaint page: spherical checkbox reveals the globe controls", () => 
     const p = mountPage();
     const g = globalThis as any;
     sphere(p);
-    // With the identity rotation, the +z pole projects to the disk centre.
+    // The default orientation faces the model origin (the seed line's midpoint,
+    // +x on the equator) at the viewer, so it projects to the disk centre.
+    const origin = g.TilePaint.seedSpec;
+    const om = { x: (origin.a.x + origin.b.x) / 2, y: (origin.a.y + origin.b.y) / 2, z: 0 };
+    const o = g.TilePaint.projectSphere(om.x, om.y, om.z);
+    assert.ok(Math.abs(o.x) < 1e-12 && Math.abs(o.y) < 1e-12,
+      "the model origin (the seed line's midpoint) is centred on the front");
+    // The model +z pole is carried to the screen-vertical, so it projects to the
+    // top of the disk, not the centre.
     const c = g.TilePaint.projectSphere(0, 0, 1);
-    assert.ok(Math.abs(c.x) < 1e-12 && Math.abs(c.y) < 1e-12, "the pole is centred");
-    // The equator point (1,0,0) projects to the disk edge (1,0).
-    const e = g.TilePaint.projectSphere(1, 0, 0);
-    assert.ok(Math.abs(e.x - 1) < 1e-12 && Math.abs(e.y) < 1e-12, "the equator point");
+    assert.ok(Math.abs(c.x) < 1e-12 && Math.abs(c.y - 1) < 1e-12, "the pole is at the top");
+    // The seed line runs along the model +y axis, which the default carries to
+    // the screen-horizontal: its endpoints project to the disk edge, left/right.
+    // (s is the page's default spherical side length; the seed endpoint sits at
+    // longitude ±s/2 on the equator, so its y is ±sin(s/2) in the model and 0
+    // in the front view.)
+    const s = g.TilePaint.sideLength;
+    const e = g.TilePaint.projectSphere(Math.cos(s / 2), Math.sin(s / 2), 0);
+    assert.ok(Math.abs(e.x - Math.sin(s / 2)) < 1e-12 && Math.abs(e.y) < 1e-12,
+      "the seed endpoint stays horizontal on the front");
     // Round trip: a world 2-D point unprojects onto the visible hemisphere and
     // projects straight back.
     const w = g.TilePaint.unprojectSphere(0.3, -0.4);
@@ -2145,6 +2159,38 @@ describe("TilePaint page: spherical checkbox reveals the globe controls", () => 
     const back = g.TilePaint.projectSphere(w.x, w.y, w.z);
     assert.ok(Math.abs(back.x - 0.3) < 1e-9 && Math.abs(back.y + 0.4) < 1e-9,
       "projection inverts unprojection on the visible hemisphere");
+  });
+
+  it("the mini canvases show the globe's front view (the planar origin axis stays horizontal)", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+
+    // Off the sphere the mini canvases plot the raw 2-D coordinates.
+    const euclid = g.TilePaint.miniProject(0.3, -0.2, 0);
+    assert.ok(Math.abs(euclid.x - 0.3) < 1e-12 && Math.abs(euclid.y + 0.2) < 1e-12,
+      "Euclidean: a model point plots at its own coordinates");
+
+    // On the sphere the mini canvases show the front view: the model point of a
+    // 2-D plane point (its inverse-orthographic lift) plots back at that plane
+    // point. The segment (-0.5,0)-(0.5,0) of the 2-D plane therefore projects
+    // to a horizontal line through the origin.
+    sphere(p);
+    const at = (u: number, v: number) => {
+      const m = g.TilePaint.unprojectSphere(u, v);
+      return g.TilePaint.miniProject(m.x, m.y, m.z);
+    };
+    const left = at(-0.5, 0);
+    const right = at(0.5, 0);
+    assert.ok(Math.abs(left.y) < 1e-9 && Math.abs(right.y) < 1e-9,
+      "the planar segment's endpoints stay on the horizontal axis");
+    assert.ok(Math.abs(left.x + 0.5) < 1e-9 && Math.abs(right.x - 0.5) < 1e-9,
+      "it runs (-0.5,0) -> (0.5,0), centred on the origin");
+    // A point above the axis stays above (the projection does not flip it).
+    assert.ok(at(0, 0.4).y > 0, "the front view keeps the sense of the plane's y axis");
+    // Under the old top-down model points the same segment came out slanted,
+    // so this pins the front view rather than the raw coordinates.
+    const rawL = g.TilePaint.unprojectSphere(-0.5, 0);
+    assert.ok(Math.abs(rawL.y) > 0.1, "the model point itself is off the horizontal axis");
   });
 
   it("a drag rotates the globe; a click that never moves does not", () => {
@@ -2170,6 +2216,158 @@ describe("TilePaint page: spherical checkbox reveals the globe controls", () => 
       m[1] * (m[3] * m[8] - m[5] * m[6]) +
       m[2] * (m[3] * m[7] - m[4] * m[6]);
     assert.ok(Math.abs(det - 1) < 1e-9, "the rotation is proper (det = 1)");
+  });
+});
+
+describe("TilePaint page: 'straight' draws chords between the projected corners", () => {
+  function straightBox(p: Page): StubEl {
+    const found = walk(p.expertGeometry).find((e) => e.id === "straight");
+    assert.ok(found, "there is a straight checkbox in the expert panel");
+    return found;
+  }
+  function straightLabel(p: Page): StubEl {
+    const found = walk(p.expertGeometry).find(
+      (e) => e.className.includes("tb-check") && walk(e).some((x) => x.id === "straight"),
+    );
+    assert.ok(found, "the straight checkbox is wrapped in a tb-check label");
+    return found;
+  }
+  function setGeometry(p: Page, which: "hyperbolic" | "spherical") {
+    const cb = walk(p.expertGeometry).find((e) => e.id === which);
+    assert.ok(cb, "there is a " + which + " checkbox");
+    cb.checked = true;
+    cb.dispatchEvent({ type: "change" });
+    return globalThis as any;
+  }
+  function setSide(p: Page) {
+    const g = globalThis as any;
+    g.TilePaint.setSideBox(String(2 * Math.acosh(Math.cos(Math.PI / 4) / Math.sin(Math.PI / 5))));
+  }
+  /** The path-point count of each tile stroke (lineWidth 2 at rg 0.3/0.55). */
+  function tilePathLengths(p: Page): number[] {
+    const ctx = p.canvas.ctx;
+    return ctx.strokeOps
+      .filter((o: any) => o.strokeStyle === "rgba(0,0,0,0.3)" || o.strokeStyle === "rgba(0,0,0,0.55)")
+      .map((o: any) => o.path.length);
+  }
+  function resetStrokes(p: Page) {
+    p.canvas.ctx.strokeOps.length = 0;
+  }
+
+  it("sits in the expert panel, hidden while Euclidean and shown while curved", () => {
+    const p = mountPage();
+    assert.ok(straightBox(p), "there is a straight checkbox");
+    assert.equal(straightBox(p).type, "checkbox");
+    assert.equal(straightLabel(p).hidden, true, "hidden while Euclidean");
+    setGeometry(p, "hyperbolic");
+    assert.equal(straightLabel(p).hidden, false, "shown while hyperbolic");
+    setGeometry(p, "spherical");
+    // (spherical turns hyperbolic off but 'straight' stays shown)
+    assert.equal(straightLabel(p).hidden, false, "shown while spherical");
+  });
+
+  it("is off by default and leaves the model untouched", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    assert.equal(g.TilePaint.straight, false, "off by default");
+    setGeometry(p, "hyperbolic");
+    setSide(p);
+    p.key("5");
+    // Toggling it is a rendering-only change: the tiles are identical.
+    const before = p.tiles();
+    g.TilePaint.setStraight(true);
+    const after = p.tiles();
+    assert.deepEqual(after, before, "the tiles (spec, colour, centre) are unchanged");
+    assert.equal(g.TilePaint.straight, true);
+  });
+
+  it("draws a tile's edges as a dense arc by default, straight chords when on", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    setGeometry(p, "hyperbolic");
+    setSide(p);
+    p.key("5"); // a pentagon (its geodesic edges are arcs in the disk)
+    assert.equal(p.error(), null, "the pentagon draws");
+    // Default: each edge is a densely sampled geodesic arc, so the tile stroke
+    // has many more than five points.
+    resetStrokes(p);
+    g.TilePaint.refresh();
+    const arcs = tilePathLengths(p);
+    assert.ok(arcs.length >= 1, "a tile is stroked: " + JSON.stringify(arcs));
+    assert.ok(arcs.every((n) => n > 5), "the arcs are densely sampled (more than 5 points): " + JSON.stringify(arcs));
+    // Straight: the same tile is stroked with the five corners joined directly
+    // by chords, so the tile stroke has one point per corner (5), not 40.
+    resetStrokes(p);
+    g.TilePaint.setStraight(true);
+    const chords = tilePathLengths(p);
+    assert.ok(chords.length >= 1, "the tile is still stroked: " + JSON.stringify(chords));
+    // The pentagon has 5 corners; a straight outline is exactly those corners
+    // joined, one path point per corner (not the 40 arc samples).
+    assert.ok(chords.every((n) => n === 5), "straight edges use the corners only: " + JSON.stringify(chords));
+    // The straight path is strictly shorter than the arc path it replaced.
+    assert.ok(Math.min(...chords) < Math.min(...arcs),
+      "the straight outline has fewer points than the arc");
+  });
+
+  it("works on the sphere too (great-circle arcs vs chords)", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    setGeometry(p, "spherical");
+    p.key("5");
+    resetStrokes(p);
+    g.TilePaint.refresh();
+    const arcs = tilePathLengths(p);
+    assert.ok(arcs.length >= 1, "a globe tile is stroked: " + JSON.stringify(arcs));
+    assert.ok(arcs.every((n) => n > 5), "great-circle edges are densely sampled: " + JSON.stringify(arcs));
+    resetStrokes(p);
+    g.TilePaint.setStraight(true);
+    const chords = tilePathLengths(p);
+    assert.ok(chords.length >= 1 && chords.every((n) => n === 5),
+      "straight edges use the projected corners only: " + JSON.stringify(chords));
+  });
+
+  it("renders the bank preview through the globe's front view", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    setGeometry(p, "spherical");
+    // Bank a triangle ("3") grown from the seed line. Its first two corners are
+    // the seed endpoints, at longitude ±s/2 on the model equator,
+    // (cos(s/2), ±sin(s/2), 0). The front-facing default carries the model +y to
+    // the screen-horizontal, so those two corners must share a pixel row in the
+    // bank preview. Under the old raw mapping they sit at ±sin(s/2) in y and
+    // share no row — so this pins the front view on the real bank-draw path.
+    p.key("3");
+    assert.equal(p.error(), null, "the triangle draws");
+    g.TilePaint.copyBank("A");
+    // Bank A's canvas is the first child of its wrap; reading its recorded
+    // strokes drives the real drawBankPreview path, not just the helper.
+    const bankCtx = p.banks.children[0].children[0].ctx;
+    assert.ok(bankCtx, "the bank preview has been drawn to");
+    const tri = bankCtx.strokeOps.filter((o: any) => o.path.length === 3).pop();
+    assert.ok(tri, "the triangle is stroked in the bank preview: " + g.TilePaint.bankTitle("A") +
+      " ops=" + JSON.stringify(bankCtx.strokeOps.map((o: any) => [o.strokeStyle, o.path.length])));
+    const [c0, c1] = tri.path;
+    assert.ok(Math.abs(c0[2] - c1[2]) < 1e-6,
+      "the seed-adjacent edge is horizontal in the bank preview: " + JSON.stringify(tri.path));
+  });
+
+  it("persists across a reload", () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+      setItem: (k: string, v: string) => { map.set(k, v); },
+      removeItem: (k: string) => { map.delete(k); },
+      clear: () => { map.clear(); },
+      get length() { return map.size; },
+    };
+    const p = mountPage({ storage });
+    const g = globalThis as any;
+    setGeometry(p, "hyperbolic");
+    g.TilePaint.setStraight(true);
+    // A fresh mount reading the same storage restores the setting.
+    const p2 = mountPage({ storage });
+    assert.equal((globalThis as any).TilePaint.straight, true, "the setting is restored");
+    assert.equal(straightBox(p2).checked, true, "the checkbox reflects the saved state");
   });
 });
 

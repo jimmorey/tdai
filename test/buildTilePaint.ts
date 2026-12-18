@@ -53,11 +53,18 @@
  *    the value is the regular tiling's side length (1 while Euclidean, the
  *    solved cycle length or the hand-picked value in the curved planes). On
  *    the sphere the tiling is drawn on a globe that can be rotated by
- *    dragging off a tile. A "follow cursor" checkbox (hyperbolic only)
+ *    dragging off a tile; it starts with the model origin (the planar point
+ *    (0,0), the seed line's midpoint) centred on the front of the globe. A
+ *    "follow cursor" checkbox (hyperbolic only)
  *    recentres the disk on the caret polygon by the unit-disk automorphism
  *    z -> (z - c)/(1 - conj(c) z), a hyperbolic isometry that moves that
  *    polygon to the disk centre; it is the identity on the default seed line
- *    (whose circumcenter is the origin).
+ *    (whose circumcenter is the origin). A "straight" checkbox (shown while a
+ *    curved plane is on) draws the tiles, the caret outline and the drag
+ *    preview with straight Euclidean chords between their corners — the
+ *    endpoints projected into the active geometry — instead of the geodesic
+ *    arcs; it is a rendering-only toggle and leaves the model, the tiles and
+ *    the code untouched.
  *
  * The page inlines the compiled sources (see bundle.js) so it runs
  * straight from file://.
@@ -758,6 +765,7 @@ const pageBodyRest = `
         hyperbolicSide: hyperbolicBox ? hyperbolicBox.value : "",
         hyperbolicCycle: hyperbolicCycle ? hyperbolicCycle.value : "",
         followCursor: !!followCursor,
+        straight: !!straightEdges,
         animSpeed: animSpeed ? animSpeed.value : "40",
       };
       store.setItem(STORAGE_KEY, JSON.stringify(record));
@@ -834,6 +842,8 @@ const pageBodyRest = `
     }
     followCursor = !!saved.followCursor;
     if (followCheckbox) followCheckbox.checked = followCursor;
+    straightEdges = !!saved.straight;
+    if (straightCheckbox) straightCheckbox.checked = straightEdges;
     updateGeometryGroup();
   }
 
@@ -877,6 +887,43 @@ const pageBodyRest = `
     fn({ g, toPx });
   }
 
+  // The view-space 2-D point of a single model point for a mini canvas. On the
+  // sphere the mini canvases show the globe's front view, so every model point
+  // goes through the same front-facing default orientation the main canvas uses
+  // (the orthographic z-drop of projectSphere). Off the sphere the model
+  // coordinates are already 2-D and are used as-is.
+  function miniPoint(v) {
+    if (sphericalMode()) {
+      const q = projectSphere(v);
+      return { x: q.x, y: q.y };
+    }
+    return { x: v.x, y: v.y };
+  }
+
+  // The view-space 2-D points of a polygon for a mini canvas. So the planar
+  // segment (-0.5,0)-(0.5,0) — the model's horizontal axis through the origin,
+  // which the default orientation carries to the screen-horizontal — projects
+  // to a horizontal line in the mini canvas, just as it does on the main
+  // canvas.
+  function miniPlot(poly) {
+    return poly.vertices.map(miniPoint);
+  }
+
+  // The axis-aligned box of a point list, for framing a mini canvas. An empty
+  // list gives the degenerate box at the origin (the caller folds in the seed
+  // box, so this never divides by an infinite span).
+  function plotBox(pts) {
+    if (pts.length === 0) return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return { minX, minY, maxX, maxY };
+  }
+
   // Frame a world bbox (plus the origin seed) into the bank mini canvas and
   // run fn with a scale / offset mapper, like the main canvas' framing.
   function withBankView(slot, boxes, fn) {
@@ -914,10 +961,12 @@ const pageBodyRest = `
       return;
     }
     const polys = [...set];
-    const boxes = polys.map((p) => p.bbox);
+    const plots = polys.map(miniPlot);
+    const boxes = plots.map(plotBox);
     withBankView(slot, boxes, ({ g, toPx }) => {
-      for (const poly of polys) {
-        const vs = poly.vertices.map(toPx);
+      for (let i = 0; i < polys.length; i++) {
+        const poly = polys[i];
+        const vs = plots[i].map(toPx);
         g.beginPath();
         g.moveTo(vs[0][0], vs[0][1]);
         for (let k = 1; k < vs.length; k++) g.lineTo(vs[k][0], vs[k][1]);
@@ -987,10 +1036,12 @@ const pageBodyRest = `
       });
       return;
     }
-    const boxes = polys.map((p) => p.bbox);
+    const plots = polys.map(miniPlot);
+    const boxes = plots.map(plotBox);
     withMiniView(galleryCanvas, galleryCtx, size.w, size.h, boxes, ({ g, toPx }) => {
-      for (const poly of polys) {
-        const vs = poly.vertices.map(toPx);
+      for (let i = 0; i < polys.length; i++) {
+        const poly = polys[i];
+        const vs = plots[i].map(toPx);
         g.beginPath();
         g.moveTo(vs[0][0], vs[0][1]);
         for (let k = 1; k < vs.length; k++) g.lineTo(vs[k][0], vs[k][1]);
@@ -1519,6 +1570,16 @@ const pageBodyRest = `
   let followCursor = false;
   let followC = null; // the active centre, recomputed once per render
 
+  // "straight": draw curved-geometry polygons as straight (Euclidean) chords
+  // between their projected corners, instead of the geodesic arcs. The corners
+  // are the polygon's endpoints pushed into the active geometry (its
+  // "vertices"), so checking this only changes the RENDERING — the model, the
+  // tiles, overlap tests and the code are untouched. It is a display toggle
+  // for either curved geometry (it does nothing while Euclidean, whose edges
+  // are already straight); like "follow cursor" it is inert when no curved
+  // plane is on.
+  let straightEdges = false;
+
   // Disk coordinates of the pointed polygon's circumcenter, or null when the
   // current polygon is the seed line / absent (there is nothing to recentre on).
   function followCentre() {
@@ -1557,9 +1618,15 @@ const pageBodyRest = `
   // anchored in R^3 and re-projected each frame.
   //
   // rotation is the current trackball orientation as a 3x3 matrix (row-major
-  // array of 9), the identity by default (the sphere's +z axis points at the
-  // viewer). rotateSphereDrag applies an incremental rotation for a drag.
-  let rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  // array of 9). The default is the cyclic permutation that turns the model's
+  // +x axis (the seed line's midpoint — the model's origin, standing in for the
+  // planar point (0,0)) to face the viewer and keeps the seed line horizontal:
+  //   model +x (origin) -> view +z (front pole, the disk centre),
+  //   model +y (line)   -> view +x (screen horizontal),
+  //   model +z (pole)   -> view +y (screen vertical).
+  // So the planar origin (0,0) starts centred on the front of the sphere
+  // rather than on the far right, and a drag spins the globe from there.
+  let rotation = [0, 1, 0, 0, 0, 1, 1, 0, 0];
 
   function rotMul(a, b) {
     const out = new Array(9);
@@ -1717,9 +1784,15 @@ const pageBodyRest = `
 
   // The outline points of a polygon: its corner vertices, or — for a
   // curved geometry such as the hyperbolic plane — a dense sampling of its
-  // geodesic boundary (so edges render as arcs, not chords).
+  // geodesic boundary (so edges render as arcs, not chords). With "straight"
+  // on, the sampled arc is skipped and the corners are joined directly, which
+  // draws straight (Euclidean) chords between the endpoints projected into the
+  // geometry. This is the single chokepoint every outline goes through (the
+  // tiles, the caret highlight and the drag preview), so the toggle reaches
+  // them all at once.
   function outlinePoints(poly) {
     const geom = poly.geometry;
+    if (straightEdges) return poly.vertices;
     if (geom && typeof geom.boundary === "function") {
       return geom.boundary(poly.spec.a, poly.spec.b, poly.n);
     }
@@ -3317,6 +3390,8 @@ const pageBodyRest = `
   let hyperbolicCycle = null;
   let followCheckbox = null;
   let followLabel = null;
+  let straightCheckbox = null;
+  let straightLabel = null;
   let hyperbolicSideLength = 1;
 
   // The side length the geometry consumes: 1 in the Euclidean case, the
@@ -3445,6 +3520,9 @@ const pageBodyRest = `
     // "follow cursor" recentres the Poincare disk; it has no meaning on the
     // sphere, so hide it there (and while Euclidean).
     if (followLabel) followLabel.hidden = kind !== "hyperbolic";
+    // "straight" only affects the curved planes (Euclidean edges are already
+    // straight), so hide it while Euclidean.
+    if (straightLabel) straightLabel.hidden = !on;
     if (on) {
       hyperbolicSideLength = parseSideLength(hyperbolicBox.value) ?? MANUAL_SIDE_LENGTH;
       syncGeometryControls();
@@ -3524,6 +3602,22 @@ const pageBodyRest = `
     fl.appendChild(followCaption);
     host.appendChild(fl);
 
+    // "straight": draw curved-geometry polygons as straight Euclidean chords
+    // between their projected corners, instead of the geodesic arcs. It only
+    // changes the RENDERING of the active curved plane (the model, the tiles
+    // and the code are untouched); it does nothing while Euclidean (whose
+    // edges are already straight).
+    const sl = document.createElement("label");
+    sl.className = "tb-check";
+    const straightBox = document.createElement("input");
+    straightBox.type = "checkbox";
+    straightBox.id = "straight";
+    const straightCaption = document.createElement("span");
+    straightCaption.textContent = "straight";
+    sl.appendChild(straightBox);
+    sl.appendChild(straightCaption);
+    host.appendChild(sl);
+
     // The visual slider: a coarse handle over the side-length range. Its
     // thumb reflects the exact value; dragging commits a coarse value. Its
     // range is re-set for the active geometry in syncGeometryControls.
@@ -3576,6 +3670,16 @@ const pageBodyRest = `
     followBox.checked = followCursor;
     followCheckbox = followBox;
     followLabel = fl;
+    // "straight": redraw the tiles with straight chords between the projected
+    // corners (a display-only toggle for the active curved plane).
+    straightBox.addEventListener("change", () => {
+      straightEdges = straightBox.checked;
+      renderCanvas();
+      saveState();
+    });
+    straightBox.checked = straightEdges;
+    straightCheckbox = straightBox;
+    straightLabel = sl;
     // On commit (blur / Enter), snap an invalid box (junk, 0, negative) back
     // to the effective length so the text never diverges from the parameter.
     box2.addEventListener("change", () => {
@@ -4333,10 +4437,21 @@ const pageBodyRest = `
       renderCanvas();
       saveState();
     },
+    // "straight": draw curved-geometry polygons as straight Euclidean chords
+    // between their projected corners instead of the geodesic arcs.
+    get straight() { return straightEdges; },
+    setStraight: (on) => {
+      // Drive the checkbox the way a user would.
+      if (!straightCheckbox) return;
+      straightCheckbox.checked = !!on;
+      straightEdges = !!on;
+      renderCanvas();
+      saveState();
+    },
     setHyperbolic: (on) => { if (hyperbolicCheckbox) { hyperbolicCheckbox.checked = !!on; onGeometryToggle("hyperbolic", !!on); } },
     setSpherical: (on) => { if (sphericalCheckbox) { sphericalCheckbox.checked = !!on; onGeometryToggle("spherical", !!on); } },
-    // The globe orientation (identity by default) and its rotation, exposed
-    // for the DOM tests: a 3x3 row-major matrix.
+    // The globe orientation (the front-facing default) and its rotation,
+    // exposed for the DOM tests: a 3x3 row-major matrix.
     get sphereRotation() { return rotation.slice(); },
     setSphereRotation: (m) => { rotation = m.slice(); renderCanvas(); },
     // Project a sphere point through the current rotation + orthographic map
@@ -4344,6 +4459,9 @@ const pageBodyRest = `
     projectSphere: (x, y, z) => projectSphere({ x, y, z }),
     // The inverse: a world 2-D point back to a sphere point.
     unprojectSphere: (x, y) => unprojectSphere(x, y),
+    // A model point as a mini canvas plots it (the front view on the sphere,
+    // the raw 2-D coordinates off it), for the minicanvas tests.
+    miniProject: (x, y, z) => miniPoint({ x, y, z }),
     // Drive the slider the way a drag would and pick up the new geometry.
     setSideLength: (v) => {
       if (!hyperbolicRange) return;
