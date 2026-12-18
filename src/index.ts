@@ -1,5 +1,6 @@
 export type {
   Vec2,
+  Vec3,
   BBox,
   PolySpec,
   Geometry,
@@ -17,6 +18,14 @@ export {
   hyperbolicCycleSideLength,
 } from "./hyperbolic.js";
 export type { CycleSideLengthResult } from "./hyperbolic.js";
+
+export { SphericalGeometry } from "./spherical.js";
+export type { SphericalOptions } from "./spherical.js";
+export {
+  sphericalInteriorAngle,
+  sphericalCycleSideLength,
+} from "./spherical.js";
+export type { SphericalCycleSideLengthResult } from "./spherical.js";
 
 export {
   TD_COLOURS,

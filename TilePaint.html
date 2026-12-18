@@ -164,9 +164,10 @@
   .tb-trail .tb-tglyph { fill: #111827; }
   .tb-trail.is-off .tb-surf { fill: #f8fafc; }
   .tb-trail.is-off .tb-hatchmark { display: block; opacity: .55; }
-  /* Geometry group: the hyperbolic toggle and its {p,q} side-length menu.
-     It lives inside the expert panel, so it lays out as a compact bar
-     under the panel head rather than a floating palette group. */
+  /* Geometry group: the hyperbolic / spherical toggles and their
+     side-length controls. It lives inside the expert panel, so it lays out
+     as a compact bar under the panel head rather than a floating palette
+     group. */
   #expert-geometry { padding: 0 14px 6px; }
   #expert-geometry:empty { display: none; }
   .tb-check {
@@ -175,12 +176,6 @@
     padding: 1px 0;
   }
   .tb-check input { margin: 0; cursor: pointer; }
-  .geom-select {
-    display: block; box-sizing: border-box; margin-top: 4px;
-    font: inherit; font-size: 11px; padding: 3px 6px; border-radius: 6px;
-    border: 1px solid #cbd5e1; background: #fff; color: #334155; cursor: pointer;
-  }
-  .geom-select[hidden] { display: none; }
   .geom-range {
     display: block; box-sizing: border-box; width: 100%; margin-top: 5px;
     height: 18px; cursor: pointer; accent-color: #0ea5e9;
@@ -1728,6 +1723,556 @@ class HyperbolicGeometry {
     }
 }
 //# sourceMappingURL=hyperbolic.js.map
+const PI_S = Math.PI;
+/**
+ * The interior (vertex) angle of a regular n-gon on the unit sphere S^2
+ * with spherical side length s, in radians, for 0 < s <= pi.
+ *
+ * Unlike the hyperbolic case the angle INCREASES with the side length: at
+ * s -> 0 it tends to the Euclidean angle (n - 2) * pi / n, and it rises to
+ * a maximum before the edge length reaches the antipodal half-circumference.
+ * The regular n-gon's isoceles centre-vertex-vertex triangle splits into
+ * two right spherical triangles (centre, edge midpoint, vertex). The right
+ * triangle has angle pi / n at the centre, hypotenuse the circumradius R and
+ * opposite leg s / 2, and its half-vertex angle beta satisfies
+ *   cos(beta) = tan(s / 2) / tan(R),   sin(R) = sin(s / 2) / sin(pi / n).
+ * A regular spherical n-gon exists for s in (0, s_max) with
+ * s_max = 2 * asin(sin(pi / n))... i.e. while R <= pi / 2.
+ */
+function sphericalInteriorAngle(s, n) {
+    const R = Math.asin(Math.sin(s / 2) / Math.sin(PI_S / n));
+    const cosBeta = Math.tan(s / 2) / Math.tan(R);
+    return 2 * Math.acos(Math.max(-1, Math.min(1, cosBeta)));
+}
+/**
+ * The spherical side length at which the given cycle of regular polygons
+ * tiles around a vertex: a set of side counts `sides` whose regular n-gons
+ * meet at a common vertex with the angles between consecutive edges summing
+ * to exactly 2 * pi.
+ *
+ * The angle sum (a) starts at the Euclidean sum as s -> 0, (b) rises as s
+ * grows (spherical polygons are "fatter" than Euclidean ones), reaching a
+ * maximum, then (c) falls again as the edge approaches the antipodal limit
+ * and the polygon degenerates. So a cycle closes only when its Euclidean
+ * angle sum is already < 2 * pi (the polygons are, in Euclidean terms, too
+ * "thin" to fit around a vertex) AND the maximum achievable sum reaches
+ * 2 * pi. When the Euclidean sum is already >= 2 * pi the cycle never needs
+ * the sphere (it tiles or overlaps the plane at s -> 0); when even the
+ * maximum is below 2 * pi the polygons can never fill a full turn. In the
+ * (rare) case the sum crosses 2 * pi twice, the smaller root is returned
+ * (the non-degenerate, smallest-side tiling).
+ *
+ * Order is ignored (a vertex cycle has no distinguished starting polygon).
+ */
+function sphericalCycleSideLength(sides) {
+    if (!Array.isArray(sides) || sides.length < 3) {
+        return {
+            ok: false,
+            reason: "a cycle needs at least three polygons (three integers)",
+        };
+    }
+    for (const n of sides) {
+        if (!Number.isInteger(n) || n < 3) {
+            return {
+                ok: false,
+                reason: `every polygon needs an integer side count >= 3 (got ${n})`,
+            };
+        }
+    }
+    // Euclidean angle sum: the limit as the side length -> 0. A cycle only
+    // closes on the sphere when its polygons are, in Euclidean terms, too
+    // "thin" to fit around a vertex (sum < 2 * pi); otherwise it already fits
+    // (sum == 2 * pi, e.g. [4,4,4,4]) or overlaps (sum > 2 * pi).
+    const euclid = sides.reduce((acc, n) => acc + ((n - 2) * PI_S) / n, 0);
+    const target = 2 * PI_S;
+    if (!(euclid < target)) {
+        return {
+            ok: false,
+            reason: `angles already sum to ${euclid.toFixed(6)} >= 2*pi = ${target.toFixed(6)} ` +
+                "with zero side length (the Euclidean cycle already tiles or overlaps)",
+        };
+    }
+    // The largest side length at which EVERY polygon of the cycle is still a
+    // valid (non-degenerate) regular spherical polygon: a regular n-gon on
+    // S^2 exists while its circumradius R <= pi / 2, i.e.
+    //   asin(sin(s/2) / sin(pi/n)) <= pi/2  =>  sin(s/2) <= sin(pi/n)
+    //   => s <= 2 * asin(sin(pi/n)).
+    // Beyond that R would exceed pi / 2 and the "regular n-gon" is degenerate.
+    let sMax = Infinity;
+    for (const n of sides) {
+        sMax = Math.min(sMax, 2 * Math.asin(Math.sin(PI_S / n)));
+    }
+    const sum = (s) => sides.reduce((acc, n) => acc + sphericalInteriorAngle(s, n), 0);
+    // sum(s) rises from euclid (< 2pi) to a maximum then may fall. Scan the
+    // valid range for the first place the sum reaches 2 * pi; if it never
+    // does (the maximum is below 2 * pi) the cycle cannot close.
+    const steps = 4000;
+    let lo = 1e-12;
+    let crossed = false;
+    let hi = lo;
+    let prev = sum(lo);
+    for (let i = 1; i <= steps; i++) {
+        const s = (sMax * i) / steps;
+        const cur = sum(s);
+        if (cur > target) {
+            hi = s;
+            crossed = true;
+            break;
+        }
+        lo = s;
+        prev = cur;
+    }
+    if (!crossed) {
+        return {
+            ok: false,
+            reason: "no side length closes the cycle: even the maximum angle sum " +
+                `(about ${prev.toFixed(6)}) stays below 2*pi = ${target.toFixed(6)}`,
+        };
+    }
+    // Bisect the bracket [lo, hi] where sum crosses 2 * pi from below.
+    for (let i = 0; i < 200; i++) {
+        const mid = (lo + hi) / 2;
+        if (sum(mid) > target)
+            hi = mid;
+        else
+            lo = mid;
+    }
+    return { ok: true, sideLength: (lo + hi) / 2 };
+}
+/**
+ * Regular-polygon implementation on the unit sphere S^2, paralleling
+ * EuclideanGeometry and HyperbolicGeometry.
+ *
+ * Conventions (identical to the planar geometries, only the metric and the
+ * model coordinates change):
+ *  - Points are unit vectors on S^2 (|p| = 1); the model coordinates are
+ *    the sphere embedded in R^3.
+ *  - Edges are geodesic arcs: great-circle arcs of length
+ *    d(a, b) = acos(clamp(a . b, -1, 1)) in (0, pi].
+ *  - Orientation follows the right-hand rule about the outward normal:
+ *    traversing a clockwise-from-outside polygon. (Internally the geometry
+ *    builds the canonical polygon with a consistent winding and maps it onto
+ *    the edge a -> b.)
+ *  - n >= 3 generates a true regular spherical polygon whose edges are
+ *    great-circle arcs; n === 2 is the degenerate "empty polygon": a
+ *    geodesic segment with vertices exactly [a, b] (zero area, so it never
+ *    overlaps anything).
+ *  - The active edge a -> b has spherical length d(a, b), and the regular
+ *    polygon built on it has that same side length, so consecutive vertices
+ *    are always one spherical edge apart.
+ *  - The circumcenter is the spherical center of the circumscribed small
+ *    circle; every vertex sits at the spherical circumradius R, where
+ *    sin(R) = sin(s / 2) / sin(pi / n), and R <= pi / 2 for a valid polygon.
+ *
+ * Because the metric is curved, edges are arcs, not chords: `vertices`
+ * returns the n corner points, while `boundary` samples each edge's
+ * great-circle arc. The bbox and containsPoint tests accept either form;
+ * overlap operates on corner vertices only.
+ */
+class SphericalGeometry {
+    name = "spherical";
+    eps;
+    /** Below this spherical edge length a spec is considered degenerate. */
+    static MIN_EDGE = 1e-12;
+    /** Arc samples per edge used for the curved-shape tests. */
+    static ARC_SAMPLES = 8;
+    constructor(options = {}) {
+        this.eps = options.eps ?? 1e-9;
+    }
+    // ---- Sphere primitives --------------------------------------------
+    /** Euclidean norm of a point. */
+    norm(p) {
+        return Math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+    }
+    /** Unit vector in the direction of p (p assumed non-zero). */
+    unit(p) {
+        const n = this.norm(p);
+        return n > 0 ? { x: p.x / n, y: p.y / n, z: p.z / n } : { x: 0, y: 0, z: 1 };
+    }
+    /** Dot product. */
+    dot(a, b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    }
+    /** Cross product. */
+    cross(a, b) {
+        return {
+            x: a.y * b.z - a.z * b.y,
+            y: a.z * b.x - a.x * b.z,
+            z: a.x * b.y - a.y * b.x,
+        };
+    }
+    /** True iff p lies on the unit sphere (within tolerance). */
+    onSphere(p) {
+        return Math.abs(this.norm(p) - 1) <= 1e-6;
+    }
+    /**
+     * Spherical (great-circle) distance between two unit vectors:
+     *   d(u, v) = acos(clamp(u . v, -1, 1))  in [0, pi].
+     */
+    distance(u, v) {
+        const c = Math.max(-1, Math.min(1, this.dot(this.unit(u), this.unit(v))));
+        return Math.acos(c);
+    }
+    /**
+     * Rotate the point p on the sphere by the rotation taking unit vector
+     * `from` to unit vector `to` (Rodrigues' rotation in the plane spanned by
+     * the two), through their geodesic. Used to place the canonical polygon
+     * onto the target edge.
+     */
+    rotateAbout(axis, angle, p) {
+        const c = Math.cos(angle);
+        const s = Math.sin(angle);
+        const k = this.cross(axis, p);
+        const kd = this.dot(axis, p);
+        return {
+            x: p.x * c + k.x * s + axis.x * kd * (1 - c),
+            y: p.y * c + k.y * s + axis.y * kd * (1 - c),
+            z: p.z * c + k.z * s + axis.z * kd * (1 - c),
+        };
+    }
+    /** Validate a raw spec (used by PolygonSet before expansion). */
+    validate(spec) {
+        if (!Number.isInteger(spec.n) || spec.n < 2) {
+            throw new InvalidPolygonError(`n must be an integer >= 2, got ${spec.n}`);
+        }
+        for (const p of [spec.a, spec.b]) {
+            if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) {
+                throw new InvalidPolygonError(`vertices must have finite coordinates, got (${p.x}, ${p.y}, ${p.z})`);
+            }
+            if (!this.onSphere(p)) {
+                throw new InvalidPolygonError(`vertices must lie on the unit sphere, got (${p.x}, ${p.y}, ${p.z})`);
+            }
+        }
+        const s = this.edgeLength(spec.a, spec.b);
+        if (!(s > SphericalGeometry.MIN_EDGE)) {
+            throw new InvalidPolygonError("edge a->b is degenerate: a and b must be distinct");
+        }
+        // A regular spherical n-gon exists only while its circumradius R <= pi/2,
+        // i.e. sin(s/2) <= sin(pi/n). Beyond that R would exceed pi/2 and the
+        // polygon is degenerate (vertices would be NaN), so reject it outright
+        // rather than emit NaN coordinates. n === 2 is the degenerate line: it has
+        // no circumcircle and needs no such check.
+        if (spec.n >= 3 && !(Math.sin(s / 2) / Math.sin(PI_S / spec.n) <= 1)) {
+            const sMax = 2 * Math.asin(Math.sin(PI_S / spec.n));
+            throw new InvalidPolygonError(`no regular ${spec.n}-gon has side length ${s}: ` +
+                `it must not exceed 2*asin(sin(pi/${spec.n})) = ${sMax}`);
+        }
+    }
+    /** Spherical length of the directed edge a -> b. */
+    edgeLength(a, b) {
+        return this.distance(a, b);
+    }
+    /**
+     * Spherical circumradius R of the regular n-gon with side length s:
+     *   sin(R) = sin(s / 2) / sin(pi / n).
+     * Returns NaN when the polygon does not exist (R would exceed pi / 2).
+     */
+    circumradius(a, b, n) {
+        const s = this.edgeLength(a, b);
+        const arg = Math.sin(s / 2) / Math.sin(PI_S / n);
+        if (!(arg <= 1))
+            return NaN;
+        return Math.asin(arg);
+    }
+    /**
+     * Spherical inradius (apothem) of the regular n-gon with side length s,
+     * the right-triangle leg: cos(apothem) = cos(R) * cos(pi / n).
+     */
+    inradius(a, b, n) {
+        const R = this.circumradius(a, b, n);
+        return Math.acos(Math.max(-1, Math.min(1, Math.cos(R) * Math.cos(PI_S / n))));
+    }
+    /**
+     * Spherical position of the polygon's circumcenter. The polygon is built
+     * centered on the north pole (0, 0, 1) and rotated so that its first two
+     * vertices land on a and b.
+     */
+    circumcenter(a, b, n) {
+        this.validate({ a, b, n });
+        return this.alignMatrix(a, b, n)({ x: 0, y: 0, z: 1 });
+    }
+    /**
+     * The rotation (as a function on sphere points) that carries the canonical
+     * regular n-gon — centered on the north pole, first vertex on the +x
+     * meridian at radius R, second vertex one step clockwise (azimuth
+     * -2*pi/n) — onto the polygon on edge a -> b, sending the canonical v0 to
+     * a and v1 to b.
+     */
+    alignMatrix(a, b, n) {
+        const R = this.circumradius(a, b, n);
+        const v0 = { x: Math.sin(R), y: 0, z: Math.cos(R) };
+        // M1: rotate v0 -> a about the axis perpendicular to the (v0, a) plane.
+        const axis1 = this.cross(v0, a);
+        const axis1Len = this.norm(axis1);
+        const ang1 = this.distance(v0, a);
+        const M1 = (z) => {
+            if (axis1Len < 1e-12) {
+                // v0 and a coincide (or are antipodal): identity, or the half-turn.
+                return ang1 < 1e-12 ? z : { x: -z.x, y: -z.y, z: -z.z };
+            }
+            const axis = {
+                x: axis1.x / axis1Len,
+                y: axis1.y / axis1Len,
+                z: axis1.z / axis1Len,
+            };
+            return this.rotateAbout(axis, ang1, z);
+        };
+        // Canonical v1 (second vertex) and its image under M1; then rotate about
+        // the axis `a` so M1(v1) lands on b.
+        const v1canon = {
+            x: Math.sin(R) * Math.cos((-2 * PI_S) / n),
+            y: Math.sin(R) * Math.sin((-2 * PI_S) / n),
+            z: Math.cos(R),
+        };
+        const m1v1 = M1(v1canon);
+        const aUnit = this.unit(a);
+        const t1 = this.unit(this.cross(aUnit, m1v1));
+        const t2 = this.unit(this.cross(aUnit, b));
+        let ang2 = Math.acos(Math.max(-1, Math.min(1, this.dot(t1, t2))));
+        // Sign: if t1 x t2 points opposite to a, rotate the other way.
+        if (this.dot(this.cross(t1, t2), aUnit) < 0)
+            ang2 = -ang2;
+        return (z) => this.rotateAbout(aUnit, ang2, M1(z));
+    }
+    /**
+     * Expand (a, b, n) into the full corner-vertex list starting at a.
+     * out[0] === a and out[1] === b exactly; the rest are derived.
+     */
+    vertices(a, b, n) {
+        this.validate({ a, b, n });
+        const map = this.alignMatrix(a, b, n);
+        const R = this.circumradius(a, b, n);
+        const out = [{ x: a.x, y: a.y, z: a.z }, { x: b.x, y: b.y, z: b.z }];
+        for (let k = 2; k < n; k++) {
+            const phi = (-2 * PI_S * k) / n;
+            const can = {
+                x: Math.sin(R) * Math.cos(phi),
+                y: Math.sin(R) * Math.sin(phi),
+                z: Math.cos(R),
+            };
+            out.push(map(can));
+        }
+        return out;
+    }
+    /**
+     * The closed boundary of the polygon as a dense polyline: each great-circle
+     * edge contributes ARC_SAMPLES points (its start point through the point
+     * just short of its end; the next edge's start supplies that endpoint, so
+     * the closed path is exact). For n === 2 the result is exactly [a, b].
+     */
+    boundary(a, b, n) {
+        if (n === 2)
+            return [{ x: a.x, y: a.y, z: a.z }, { x: b.x, y: b.y, z: b.z }];
+        const corners = this.vertices(a, b, n);
+        const out = [];
+        const m = corners.length;
+        for (let k = 0; k < m; k++) {
+            const from = corners[k];
+            const to = corners[(k + 1) % m];
+            for (let j = 0; j < SphericalGeometry.ARC_SAMPLES; j++) {
+                out.push(this.geodesicSample(from, to, j / SphericalGeometry.ARC_SAMPLES));
+            }
+        }
+        return out;
+    }
+    /**
+     * Point a fraction t along the great-circle geodesic from u to v, on the
+     * sphere: spherical linear interpolation (slerp).
+     */
+    geodesicSample(u, v, t) {
+        const d = this.distance(u, v);
+        if (!(d > 0) || t === 0)
+            return { x: u.x, y: u.y, z: u.z };
+        if (t === 1)
+            return { x: v.x, y: v.y, z: v.z };
+        const sd = Math.sin(d);
+        const A = Math.sin((1 - t) * d) / sd;
+        const B = Math.sin(t * d) / sd;
+        const p = {
+            x: A * u.x + B * v.x,
+            y: A * u.y + B * v.y,
+            z: A * u.z + B * v.z,
+        };
+        return this.unit(p);
+    }
+    /**
+     * Axis-aligned bounding box of a vertex set (in R3 model coords).
+     *
+     * The box must be conservative for indexing: the caller passes the corner
+     * vertices, but a great-circle edge bulges off the chord between its ends,
+     * so each corner box is padded by the worst-case sagitta
+     *   1 - cos(theta_max / 2),
+     * with theta_max the longest edge among the corners. Every point of a
+     * geodesic arc lies within that distance (in R3) of its chord, so the
+     * padded box contains the whole curved polygon.
+     */
+    bbox(verts) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const v of verts) {
+            if (v.x < minX)
+                minX = v.x;
+            if (v.x > maxX)
+                maxX = v.x;
+            if (v.y < minY)
+                minY = v.y;
+            if (v.y > maxY)
+                maxY = v.y;
+        }
+        if (verts.length >= 3) {
+            let thetaMax = 0;
+            for (let i = 0; i < verts.length; i++) {
+                const d = this.distance(verts[i], verts[(i + 1) % verts.length]);
+                if (d > thetaMax)
+                    thetaMax = d;
+            }
+            const pad = 1 - Math.cos(thetaMax / 2);
+            minX -= pad;
+            maxX += pad;
+            minY -= pad;
+            maxY += pad;
+        }
+        return { minX, minY, maxX, maxY };
+    }
+    /**
+     * Positive-area overlap test between two CONVEX spherical polygons. A
+     * great-circle edge of a convex spherical polygon defines a plane through
+     * the origin; the polygon lies entirely on one side, and a cap-separating
+     * plane between the two polygons proves they do not overlap. The test is
+     * symmetric: each polygon's edge planes are checked as candidate
+     * separators. Touching (or near-touching within eps) returns false.
+     */
+    overlap(vertsA, vertsB) {
+        return this.sat(vertsA, vertsB) && this.sat(vertsB, vertsA);
+    }
+    /**
+     * True iff p is strictly inside the polygon (boundary excluded). A convex
+     * spherical polygon is the intersection of the interior half-spaces of its
+     * edge great-circles; p is inside iff it lies strictly on the interior
+     * side of every edge. The interior side is the one holding the polygon's
+     * centre, whose orientation is taken from the first non-degenerate edge.
+     */
+    containsPoint(p, verts) {
+        if (!this.onSphere(p))
+            return false;
+        const m = verts.length;
+        if (m < 3)
+            return false;
+        const q = this.unit(p);
+        const centre = this.centerOf(verts);
+        for (let i = 0; i < m; i++) {
+            const a = verts[i];
+            const b = verts[(i + 1) % m];
+            const nrm = this.cross(a, b);
+            const nl = this.norm(nrm);
+            if (nl < 1e-12)
+                continue;
+            const axis = { x: nrm.x / nl, y: nrm.y / nl, z: nrm.z / nl };
+            // Orient the axis toward the polygon centre (the interior side).
+            const sgn = this.dot(axis, centre) >= 0 ? 1 : -1;
+            const d = this.dot(axis, q) * sgn;
+            // Strictly interior requires d > 0; on/over the boundary is excluded.
+            // d is a linear projection of a unit vector, so eps (not eps^2) is the
+            // right boundary tolerance, matching the SAT and hyperbolic tests.
+            if (d <= this.eps)
+                return false;
+        }
+        return true;
+    }
+    /** Normalized mean direction of a vertex set (a rough interior point). */
+    centerOf(verts) {
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        for (const v of verts) {
+            sx += v.x;
+            sy += v.y;
+            sz += v.z;
+        }
+        return this.unit({ x: sx, y: sy, z: sz });
+    }
+    /**
+     * Spherical area (solid angle) of the regular n-gon with side length s,
+     * via the spherical excess: n * alpha - (n - 2) * pi, where alpha is the
+     * interior angle (larger than the Euclidean angle, so the excess is
+     * positive). alpha is read off the polygon's first corner.
+     */
+    area(a, b, n) {
+        if (n === 2)
+            return 0;
+        const v = this.vertices(a, b, n);
+        const alpha = this.interiorAngle(v[n - 1], v[0], v[1]);
+        return n * alpha - (n - 2) * PI_S;
+    }
+    /** Spherical perimeter of the regular n-gon described by (a, b, n). */
+    perimeter(a, b, n) {
+        return n * this.edgeLength(a, b);
+    }
+    /**
+     * The interior angle at vertex `b` of the spherical triangle a-b-c, by the
+     * spherical law of cosines for angles.
+     */
+    interiorAngle(a, b, c) {
+        const ab = this.distance(a, b);
+        const bc = this.distance(b, c);
+        const ac = this.distance(a, c);
+        const cosb = (Math.cos(ac) - Math.cos(ab) * Math.cos(bc)) /
+            (Math.sin(ab) * Math.sin(bc));
+        return Math.acos(Math.max(-1, Math.min(1, cosb)));
+    }
+    /**
+     * One-sided SAT check for convex spherical polygons: for every edge of A,
+     * its great-circle plane is a candidate separating plane. A plane separates
+     * the two polygons (so they do not overlap) when B lies entirely on the
+     * outer side, beyond A's farthest corner. Touching within eps returns false.
+     */
+    sat(A, B) {
+        const eps = this.eps;
+        const m = A.length;
+        const centre = this.centerOf(A);
+        for (let i = 0; i < m; i++) {
+            const p = A[i];
+            const q = A[(i + 1) % m];
+            const nrm = this.cross(p, q);
+            const nl = this.norm(nrm);
+            if (nl < 1e-12)
+                continue; // degenerate edge (should not happen post-validate)
+            const ax = nrm.x / nl;
+            const ay = nrm.y / nl;
+            const az = nrm.z / nl;
+            // Point the normal inward (toward A's centre) so "larger dot" means
+            // deeper inside; A's corners then have the largest inward projection.
+            const sgn = this.dot({ x: ax, y: ay, z: az }, centre) >= 0 ? 1 : -1;
+            const nx = ax * sgn;
+            const ny = ay * sgn;
+            const nz = az * sgn;
+            let minA = Infinity;
+            let maxA = -Infinity;
+            for (const v of A) {
+                const t = v.x * nx + v.y * ny + v.z * nz;
+                if (t < minA)
+                    minA = t;
+                if (t > maxA)
+                    maxA = t;
+            }
+            let minB = Infinity;
+            let maxB = -Infinity;
+            for (const v of B) {
+                const t = v.x * nx + v.y * ny + v.z * nz;
+                if (t < minB)
+                    minB = t;
+                if (t > maxB)
+                    maxB = t;
+            }
+            if (Math.min(maxA, maxB) - Math.max(minA, minB) <= eps)
+                return false;
+        }
+        return true;
+    }
+}
+//# sourceMappingURL=spherical.js.map
 /** id of a polygon that is not attached to any PolygonSet. */
 const UNATTACHED_ID = -1;
 /**
@@ -3606,6 +4151,9 @@ globalThis.TDAI = {
     HyperbolicGeometry,
     hyperbolicInteriorAngle,
     hyperbolicCycleSideLength,
+    SphericalGeometry,
+    sphericalInteriorAngle,
+    sphericalCycleSideLength,
     TD_COLOURS,
     TD_COLOUR_COUNT,
     COLOUR_BY_INSTRUCTION,
@@ -3896,7 +4444,7 @@ globalThis.TDAI = {
         galleryIndex: galleryIndex,
         expertOpen: !!(expertPanel && expertPanel.classList.contains("is-open")),
         hyperbolic: !!(hyperbolicCheckbox && hyperbolicCheckbox.checked),
-        hyperbolicConfig: hyperbolicSelect ? hyperbolicSelect.value : "manual",
+        spherical: !!(sphericalCheckbox && sphericalCheckbox.checked),
         hyperbolicSide: hyperbolicBox ? hyperbolicBox.value : "",
         hyperbolicCycle: hyperbolicCycle ? hyperbolicCycle.value : "",
         followCursor: !!followCursor,
@@ -3957,10 +4505,6 @@ globalThis.TDAI = {
       animSpeed.value = String(saved.animSpeed);
       updateAnimLabel();
     }
-    if (hyperbolicSelect && typeof saved.hyperbolicConfig === "string" &&
-        HYPERBOLIC_OPTIONS.indexOf(saved.hyperbolicConfig) >= 0) {
-      hyperbolicSelect.value = saved.hyperbolicConfig;
-    }
     if (hyperbolicBox && typeof saved.hyperbolicSide === "string") {
       hyperbolicBox.value = saved.hyperbolicSide;
     }
@@ -3969,6 +4513,14 @@ globalThis.TDAI = {
     }
     if (hyperbolicCheckbox) {
       hyperbolicCheckbox.checked = !!saved.hyperbolic;
+    }
+    if (sphericalCheckbox) {
+      sphericalCheckbox.checked = !!saved.spherical;
+    }
+    // The two curved geometries are mutually exclusive; a corrupt record
+    // that turns both on keeps spherical (the later, more specific choice).
+    if (sphericalCheckbox && sphericalCheckbox.checked && hyperbolicCheckbox) {
+      hyperbolicCheckbox.checked = false;
     }
     followCursor = !!saved.followCursor;
     if (followCheckbox) followCheckbox.checked = followCursor;
@@ -4449,12 +5001,17 @@ globalThis.TDAI = {
 
   // ---- Geometry selection ------------------------------------------
   // Euclidean by default; when the expert panel's "hyperbolic" checkbox is
-  // on, the Poincare-disk HyperbolicGeometry is used instead, with the
-  // side length chosen by the {p,q} menu. The seed line (the default
-  // current) is the geodesic of that side length: hyperbolically it spans
-  // the side length, so its endpoints sit at disk coordinates
-  // +/- tanh(sideLength / 4) (defaultCurrent's halfLength).
+  // on, the Poincare-disk HyperbolicGeometry is used instead; when the
+  // "spherical" checkbox is on (they are mutually exclusive), the
+  // SphericalGeometry is used and the model is the unit sphere in R^3. The
+  // side length is set by the side-length controls. The seed line (the
+  // default current) spans that side length: hyperbolically its endpoints sit
+  // at disk coordinates +/- tanh(sideLength / 4); on the sphere they are two
+  // equator points one side length apart in longitude.
   function makeGeometry() {
+    if (sphericalCheckbox && sphericalCheckbox.checked) {
+      return new T.SphericalGeometry();
+    }
     return hyperbolicCheckbox && hyperbolicCheckbox.checked
       ? new T.HyperbolicGeometry()
       : new T.EuclideanGeometry();
@@ -4465,8 +5022,19 @@ globalThis.TDAI = {
     }
     return 0.5;
   }
+  // The seed line (default current) for the active geometry. Euclidean and
+  // hyperbolic use 2-D half-lengths; the spherical seed is built from two
+  // unit vectors on the equator, one side length apart.
   function seedCurrent(geometry) {
-    return T.defaultCurrent(geometry || makeGeometry(), seedHalfLength());
+    const geom = geometry || makeGeometry();
+    if (sphericalCheckbox && sphericalCheckbox.checked) {
+      const s = hyperbolicSideLength;
+      return new T.RegularPolygon(T.UNATTACHED_ID,
+        { a: { x: Math.cos(s / 2), y: Math.sin(s / 2), z: 0 },
+          b: { x: Math.cos(s / 2), y: -Math.sin(s / 2), z: 0 }, n: 2 },
+        geom);
+    }
+    return T.defaultCurrent(geom, seedHalfLength());
   }
 
   // ---- Instrumented executor ---------------------------------------
@@ -4495,7 +5063,7 @@ globalThis.TDAI = {
       direction: p.direction,
       colour: p.colour,
       leaveTrail: p.leaveTrail,
-      spec: { a: { x: p.spec.a.x, y: p.spec.a.y }, b: { x: p.spec.b.x, y: p.spec.b.y }, n: p.spec.n },
+      spec: { a: { ...p.spec.a }, b: { ...p.spec.b }, n: p.spec.n },
       geometry: p.geometry,
       id: p.id,
     });
@@ -4671,6 +5239,80 @@ globalThis.TDAI = {
     return { x: (nx * dr + ny * di) / den, y: (ny * dr - nx * di) / den };
   }
 
+  // ---- Spherical projection ----------------------------------------
+  // The sphere is drawn orthographically: the model points are unit vectors
+  // in R^3, rotated by a trackball orientation, then projected along the
+  // view axis onto the unit disk (drop z). Dragging off a tile spins the
+  // globe (see the pointer handlers); the seed line and every tile are
+  // anchored in R^3 and re-projected each frame.
+  //
+  // rotation is the current trackball orientation as a 3x3 matrix (row-major
+  // array of 9), the identity by default (the sphere's +z axis points at the
+  // viewer). rotateSphereDrag applies an incremental rotation for a drag.
+  let rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+  function rotMul(a, b) {
+    const out = new Array(9);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        out[r * 3 + c] =
+          a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+      }
+    }
+    return out;
+  }
+
+  // A rotation about a unit axis (ax, ay, az) by angle t (Rodrigues).
+  function rotAxis(axis, t) {
+    const [ax, ay, az] = axis;
+    const c = Math.cos(t), s = Math.sin(t), k = 1 - c;
+    return [
+      c + ax * ax * k, ax * ay * k - az * s, ax * az * k + ay * s,
+      ay * ax * k + az * s, c + ay * ay * k, ay * az * k - ax * s,
+      az * ax * k - ay * s, az * ay * k + ax * s, c + az * az * k,
+    ];
+  }
+
+  // Apply the current rotation to a sphere point.
+  function rotApply(p) {
+    const m = rotation;
+    return {
+      x: m[0] * p.x + m[1] * p.y + m[2] * p.z,
+      y: m[3] * p.x + m[4] * p.y + m[5] * p.z,
+      z: m[6] * p.x + m[7] * p.y + m[8] * p.z,
+    };
+  }
+
+  // The sphere is "on" when the spherical checkbox is checked.
+  function sphericalMode() {
+    return !!(sphericalCheckbox && sphericalCheckbox.checked);
+  }
+
+  // Orthographic projection of a (rotated) sphere point to world 2-D coords
+  // in the unit disk: the visible hemisphere is z >= 0.
+  function projectSphere(p) {
+    const q = rotApply(p);
+    return { x: q.x, y: q.y, z: q.z };
+  }
+
+  // A world 2-D point on the visible hemisphere back to a sphere point
+  // (the inverse orthographic map: z = +sqrt(1 - x^2 - y^2)), un-rotating.
+  function unprojectSphere(x, y) {
+    const r2 = Math.min(1, x * x + y * y);
+    const z = Math.sqrt(Math.max(0, 1 - r2));
+    return rotInverseApply({ x, y, z });
+  }
+
+  // Apply the transpose (inverse) of the rotation to a point.
+  function rotInverseApply(p) {
+    const m = rotation;
+    return {
+      x: m[0] * p.x + m[3] * p.y + m[6] * p.z,
+      y: m[1] * p.x + m[4] * p.y + m[7] * p.z,
+      z: m[2] * p.x + m[5] * p.y + m[8] * p.z,
+    };
+  }
+
   function sizeCanvas() {
     const dpr = window.devicePixelRatio || 1;
     const w = stage.clientWidth || 300;
@@ -4707,12 +5349,14 @@ globalThis.TDAI = {
       maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
     }
     // Minimum window centred on the origin: 10x10 world units in the
-    // Euclidean plane, or the whole unit Poincare disk when hyperbolic.
-    // "follow cursor" always frames the whole disk (the disk is the viewport).
+    // Euclidean plane, or the whole unit disk when hyperbolic or spherical
+    // (the disk is the model's image: the Poincare disk, or the orthographic
+    // projection of the sphere).
     const hyperbolic = hyperbolicCheckbox && hyperbolicCheckbox.checked;
-    const frameDisk = hyperbolic && followCursor && followC;
+    const spherical = sphericalCheckbox && sphericalCheckbox.checked;
+    const frameDisk = (hyperbolic && followCursor && followC) || spherical;
     if (frameDisk) { minX = -1.05; maxX = 1.05; minY = -1.05; maxY = 1.05; }
-    const minHalf = hyperbolic ? 1.05 : 5;
+    const minHalf = hyperbolic || spherical ? 1.05 : 5;
     const halfX = Math.max(minHalf, -minX, maxX);
     const halfY = Math.max(minHalf, -minY, maxY);
     const pad = 28;
@@ -4735,12 +5379,23 @@ globalThis.TDAI = {
   }
 
   const toScreen = (p) => {
+    if (sphericalMode()) {
+      // p is a sphere point (Vec3): rotate, project to the disk.
+      const q = projectSphere(p);
+      return [view.ox + q.x * view.scale, view.oy - q.y * view.scale];
+    }
     const c = activeFollowCentre();
     const q = c ? followApply(p, c) : p;
     return [view.ox + q.x * view.scale, view.oy - q.y * view.scale];
   };
   const toWorld = (sx, sy) => {
-    const q = { x: (sx - view.ox) / view.scale, y: (view.oy - sy) / view.scale };
+    const wx = (sx - view.ox) / view.scale;
+    const wy = (view.oy - sy) / view.scale;
+    if (sphericalMode()) {
+      // Return the sphere point under the cursor (on the visible hemisphere).
+      return unprojectSphere(wx, wy);
+    }
+    const q = { x: wx, y: wy };
     const c = activeFollowCentre();
     return c ? followApplyInverse(q, c) : q;
   };
@@ -4773,6 +5428,25 @@ globalThis.TDAI = {
     if (poly.n > 2) ctx.closePath();
   }
 
+  // True when a spherical polygon's outward centre faces away from the
+  // viewer (rotated z < 0), so it should be dimmed. Uses the polygon's
+  // circumcenter; the seed line (n === 2) and any degenerate polygon uses
+  // the midpoint of its two endpoints.
+  function sphereBackFace(poly) {
+    let c;
+    if (poly.n > 2 && poly.geometry && typeof poly.geometry.circumcenter === "function") {
+      c = poly.geometry.circumcenter(poly.spec.a, poly.spec.b, poly.n);
+    } else {
+      c = {
+        x: (poly.spec.a.x + poly.spec.b.x) / 2,
+        y: (poly.spec.a.y + poly.spec.b.y) / 2,
+        z: (poly.spec.a.z + poly.spec.b.z) / 2,
+      };
+    }
+    if (!c || !isFinite(c.x) || !isFinite(c.y) || !isFinite(c.z)) return false;
+    return rotApply(c).z < 0;
+  }
+
   function renderCanvas() {
     const dpr = window.devicePixelRatio || 1;
     sizeCanvas();
@@ -4795,15 +5469,39 @@ globalThis.TDAI = {
     }
 
     // Stored tiles.
+    const spherical = sphericalMode();
     for (const poly of set) {
+      // On the sphere, dim tiles whose centre faces away from the viewer so
+      // the globe reads as solid (the near tiles stay full-colour).
+      const backFace = spherical && sphereBackFace(poly);
       tracePath(poly);
       if (poly.n === 2) {
         ctx.strokeStyle = cssColour(poly.colour);
-        ctx.lineWidth = 2; ctx.stroke();
-      } else {
-        ctx.fillStyle = cssColour(poly.colour);
-        ctx.fill();
+        ctx.lineWidth = 2;
+        if (backFace) { ctx.save(); ctx.globalAlpha = BACK_FACE_ALPHA; ctx.stroke(); ctx.restore(); }
+        else ctx.stroke();
+      } else if (backFace) {
+        ctx.save();
+        ctx.globalAlpha = BACK_FACE_ALPHA;
+        ctx.fillStyle = cssColour(poly.colour); ctx.fill();
         ctx.strokeStyle = "rgba(0,0,0,0.3)"; ctx.lineWidth = 2; ctx.stroke();
+        ctx.restore();
+      } else {
+        // On the sphere the near face is drawn with a translucent fill so
+        // overlapping tiles' edges all show, and a stronger stroke so every
+        // shared boundary stays crisp through its neighbours. In the plane
+        // (Euclidean and hyperbolic) tiles keep their opaque fill.
+        if (spherical) {
+          ctx.save();
+          ctx.globalAlpha = FRONT_FACE_ALPHA;
+          ctx.fillStyle = cssColour(poly.colour); ctx.fill();
+          ctx.restore();
+          ctx.strokeStyle = "rgba(0,0,0,0.55)"; ctx.lineWidth = 2; ctx.stroke();
+        } else {
+          ctx.fillStyle = cssColour(poly.colour);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(0,0,0,0.3)"; ctx.lineWidth = 2; ctx.stroke();
+        }
       }
     }
 
@@ -4870,7 +5568,67 @@ globalThis.TDAI = {
     ctx.restore();
   }
 
+  // The model-space point of the k-th latitude-ish ring at angle step j.
+  // Kept separate so a test can assert the grid is projected exactly once
+  // (the same path the tiles take through toScreen/projectSphere).
+  function sphereGridRingPoint(k, j) {
+    const ang = (k * Math.PI) / 6; // latitude-ish rings via rotation of z
+    const phi = (j / 48) * Math.PI * 2;
+    const ring = { x: Math.cos(phi), y: Math.sin(phi), z: 0 };
+    return { x: ring.x, y: ring.y * Math.cos(ang), z: ring.y * Math.sin(ang) };
+  }
+  // The model-space point of the k-th meridian at angle step j.
+  function sphereGridMeridianPoint(k, j) {
+    const lon = (k * Math.PI) / 6;
+    const th = (j / 48) * Math.PI * 2;
+    return {
+      x: Math.cos(th) * Math.cos(lon),
+      y: Math.cos(th) * Math.sin(lon),
+      z: Math.sin(th),
+    };
+  }
+
   function drawGrid() {
+    // Spherical: the globe. The whole sphere projects into the unit disk, so
+    // draw its outline (the silhouette circle) and a faint equator/meridian
+    // hint to read the rotation.
+    if (sphericalMode()) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(0,0,0,0.35)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(view.ox, view.oy, view.scale, 0, Math.PI * 2);
+      ctx.stroke();
+      // Faint meridians/parallels (great and small circles), rotated.
+      ctx.strokeStyle = "rgba(0,0,0,0.08)";
+      ctx.lineWidth = 1;
+      for (let k = 1; k < 6; k++) {
+        const circ = [];
+        for (let j = 0; j <= 48; j++) {
+          // The ring lives in model space; projectSphere applies the trackball
+          // rotation exactly once (rotating here too would double it and slide
+          // the grid off the tiling).
+          const s = projectSphere(sphereGridRingPoint(k, j));
+          circ.push([view.ox + s.x * view.scale, view.oy - s.y * view.scale]);
+        }
+        ctx.beginPath();
+        ctx.moveTo(circ[0][0], circ[0][1]);
+        for (let j = 1; j < circ.length; j++) ctx.lineTo(circ[j][0], circ[j][1]);
+        ctx.stroke();
+      }
+      for (let k = 0; k < 6; k++) {
+        ctx.beginPath();
+        for (let j = 0; j <= 48; j++) {
+          // Model-space point; projectSphere applies the rotation once.
+          const s = projectSphere(sphereGridMeridianPoint(k, j));
+          const sx = view.ox + s.x * view.scale, sy = view.oy - s.y * view.scale;
+          if (j === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
     // Hyperbolic: the Poincare disk. The whole plane is the unit disk, so
     // mark its boundary instead of a Cartesian grid.
     if (hyperbolicCheckbox && hyperbolicCheckbox.checked) {
@@ -6167,35 +6925,33 @@ globalThis.TDAI = {
       'paint-order="stroke">t</text>');
   }
 
-  // ---- Geometry group: hyperbolic toggle + {p,q} side length --------
-  // A checkbox shows the hyperbolic vertex-configuration menu. The menu's
-  // value is the side length of the regular tiling's polygons: 1 in the
-  // Euclidean plane, and for a {p,q} triangle group it is the edge length
-  // 2 * acosh(cos(pi/p) / sin(pi/q)) (angular defect of the right triangle
-  // with angles pi/p, pi/q and pi/2). "manual" keeps a free 0.25 default.
+  // ---- Geometry group: hyperbolic / spherical toggles + side length ---
+  // One checkbox per curved geometry shows the shared side-length controls:
+  // a slider, an exact value box, and a cycle box. The side length is the
+  // edge length of the regular tiling's polygons: 1 in the Euclidean plane,
+  // and an arbitrary positive length in the hyperbolic plane or on the
+  // sphere. The two checkboxes are mutually exclusive.
   const MANUAL_SIDE_LENGTH = 0.25;
   // The slider's range: the smallest usable side length up to a little past
-  // the longest listed {p,q} ({5,6} ~ 2.13). tanh(SIDE_MAX / 4) stays well
-  // inside the unit disk, so any slider value is representable.
+  // the longest common configuration ({5,6} ~ 2.13). tanh(SIDE_MAX / 4)
+  // stays well inside the unit disk, so any slider value is representable.
   const HYPERBOLIC_SIDE_MIN = 0.05;
   const HYPERBOLIC_SIDE_MAX = 2.5;
   const HYPERBOLIC_SIDE_STEP = 0.001;
-  const HYPERBOLIC_OPTIONS = [
-    "manual",
-    "{3,7}", "{3,8}", "{4,5}", "{4,6}", "{5,4}", "{5,5}",
-    "{5,6}", "{6,4}", "{7,3}", "{7,4}",
-  ];
-  // Side length of a {p,q} tiling, or null for "manual" (not a {p,q}).
-  function pqSideLength(p, q) {
-    return 2 * Math.acosh(Math.cos(Math.PI / p) / Math.sin(Math.PI / q));
-  }
-  // Side length for a menu value: the fixed 0.25 default for "manual",
-  // otherwise the closed-form length of the chosen {p,q} configuration.
-  function sideLengthFor(option) {
-    const m = /^\{(\d+),(\d+)\}$/.exec(option);
-    if (!m) return MANUAL_SIDE_LENGTH;
-    return pqSideLength(Number(m[1]), Number(m[2]));
-  }
+  // The sphere's side-length range: up to just under pi (the antipodal
+  // limit), since a great-circle edge may be at most half the circumference.
+  const SPHERICAL_SIDE_MIN = 0.05;
+  const SPHERICAL_SIDE_MAX = Math.PI;
+  const SPHERICAL_SIDE_STEP = 0.001;
+  // On the globe, tiles whose outward face points away from the viewer are
+  // drawn at this alpha so the sphere reads as a solid ball (near tiles stay
+  // full-colour). Lower -> the far side recedes; 0 -> it vanishes entirely.
+  const BACK_FACE_ALPHA = 0.18;
+  // Near-face tile fills are drawn at this alpha too, so that every tile's
+  // outline shows through its neighbours: with opaque fills you would only
+  // see the edges of whichever tile was painted last. The strokes stay opaque
+  // so the whole tiling's lines remain legible.
+  const FRONT_FACE_ALPHA = 0.45;
 
   function toolButton(spec) {
     const b = document.createElement("button");
@@ -6238,36 +6994,56 @@ globalThis.TDAI = {
     return g;
   }
 
-  // The geometry control (a "hyperbolic" checkbox that reveals the {p,q}
-  // side-length menu) lives inside the expert panel, not the floating
-  // palette. The menu, the side-length slider and the side-length box are
-  // hidden until the box is checked; the page tracks the live side length
-  // (1 Euclidean; the box's value in hyperbolic).
+  // The geometry controls (a "hyperbolic" and a "spherical" checkbox, each
+  // revealing the shared side-length slider, exact side-length box and cycle
+  // box) live inside the expert panel, not the floating palette. The controls
+  // are hidden until one of the boxes is checked (the two are mutually
+  // exclusive); the page tracks the live side length (1 Euclidean; the box's
+  // value in the curved planes).
   let hyperbolicCheckbox = null;
-  let hyperbolicSelect = null;
+  let sphericalCheckbox = null;
   let hyperbolicRange = null;
   let hyperbolicBox = null;
   let hyperbolicCycle = null;
   let followCheckbox = null;
+  let followLabel = null;
   let hyperbolicSideLength = 1;
 
   // The side length the geometry consumes: 1 in the Euclidean case, the
-  // side-length box's value once hyperbolic is on.
+  // side-length box's value once a curved geometry is on.
   //
   // The BOX is the source of truth and holds an exact value at full
-  // precision (a {p,q} length is an irrational such as
-  // 1.0905499064817867 — it must not be rounded). Picking a menu entry
-  // writes that exact length into the box; typing in the box sets the value
-  // directly. The SLIDER is a visual aid only: its thumb is positioned from
-  // the exact value, and dragging it commits the slider's (coarse, stepped)
-  // value into the box. Changing any control re-runs the code.
+  // precision (a cycle length is an irrational such as
+  // 1.0905499064817867 — it must not be rounded). Typing in the box sets the
+  // value directly; a solved cycle writes its exact length into the box. The
+  // SLIDER is a visual aid only: its thumb is positioned from the exact
+  // value, and dragging it commits the slider's (coarse, stepped) value into
+  // the box. Changing any control re-runs the code.
 
-  // Position the slider thumb and the box text from the exact value. Only
-  // done while hyperbolic (in Euclidean mode the controls are hidden and
-  // keep their last hyperbolic value, so re-checking the box restores it).
+  // The active curved geometry: "spherical", "hyperbolic", or null (Euclidean).
+  function geometryKind() {
+    if (sphericalCheckbox && sphericalCheckbox.checked) return "spherical";
+    if (hyperbolicCheckbox && hyperbolicCheckbox.checked) return "hyperbolic";
+    return null;
+  }
+
+  // The slider's range for the active geometry.
+  function sliderRange() {
+    return geometryKind() === "spherical"
+      ? { min: SPHERICAL_SIDE_MIN, max: SPHERICAL_SIDE_MAX, step: SPHERICAL_SIDE_STEP }
+      : { min: HYPERBOLIC_SIDE_MIN, max: HYPERBOLIC_SIDE_MAX, step: HYPERBOLIC_SIDE_STEP };
+  }
+
+  // Position the slider thumb and the box text from the exact value, and
+  // re-range the slider for the active geometry. Only done while a curved
+  // geometry is on (in Euclidean mode the controls are hidden and keep their
+  // last value, so re-checking a box restores it).
   function syncGeometryControls() {
-    const min = HYPERBOLIC_SIDE_MIN, max = HYPERBOLIC_SIDE_MAX;
+    const { min, max, step } = sliderRange();
     if (hyperbolicRange) {
+      hyperbolicRange.min = String(min);
+      hyperbolicRange.max = String(max);
+      hyperbolicRange.step = String(step);
       const v = Math.min(max, Math.max(min, hyperbolicSideLength));
       hyperbolicRange.value = String(v);
     }
@@ -6305,17 +7081,24 @@ globalThis.TDAI = {
     clearError();
   }
 
-  // Solve the cycle box for its common hyperbolic side length. On success,
-  // switch to the hyperbolic plane, write the exact length into the value
-  // box, and mark the menu "manual". On failure, flag the box and surface
-  // the reason. Either way the box keeps the user's text.
+  // Solve the cycle box for its common side length in the active curved
+  // geometry. On success, switch that geometry on and write the exact length
+  // into the value box. On failure, flag the box and surface the reason.
+  // Either way the box keeps the user's text.
   function onGeometryCycle() {
     const sides = parseCycle(hyperbolicCycle ? hyperbolicCycle.value : "");
     if (sides === null) {
       if (hyperbolicCycle) hyperbolicCycle.classList.remove("is-invalid");
       return; // empty box: nothing to do
     }
-    const result = T.hyperbolicCycleSideLength(sides);
+    // A cycle solves the same way in either curved geometry, but the two
+    // solvers differ (hyperbolic side length decreases the angle; spherical
+    // increases it), so pick by the active (or spherical-by-default) mode.
+    // The value box may carry a spherical length beyond the hyperbolic range.
+    const kind = geometryKind() === "spherical" ? "spherical" : "hyperbolic";
+    const result = kind === "spherical"
+      ? T.sphericalCycleSideLength(sides)
+      : T.hyperbolicCycleSideLength(sides);
     if (!result.ok) {
       if (hyperbolicCycle) hyperbolicCycle.classList.add("is-invalid");
       showError("cycle: " + (result.reason || "no side length"));
@@ -6327,59 +7110,64 @@ globalThis.TDAI = {
     // is authoritative, so it is used verbatim (the slider clamps only its
     // own thumb).
     if (hyperbolicBox) hyperbolicBox.value = String(result.sideLength);
-    if (hyperbolicSelect) hyperbolicSelect.value = "manual";
-    // A valid cycle implies the hyperbolic plane; enable it if it is off.
-    if (hyperbolicCheckbox && !hyperbolicCheckbox.checked) {
+    // A valid cycle implies the curved geometry; enable it if neither is on.
+    if (kind === "spherical") {
+      if (sphericalCheckbox && !sphericalCheckbox.checked) {
+        sphericalCheckbox.checked = true;
+        if (hyperbolicCheckbox) hyperbolicCheckbox.checked = false;
+      }
+    } else if (hyperbolicCheckbox && !hyperbolicCheckbox.checked) {
       hyperbolicCheckbox.checked = true;
+      if (sphericalCheckbox) sphericalCheckbox.checked = false;
     }
     updateGeometryGroup(true);
   }
 
   // Refresh the geometry controls. The length is read from the value box
-  // (authoritative, no clamp) or the menu preset.
+  // (authoritative, no clamp), falling back to the default.
   function updateGeometryGroup(rerun) {
-    if (!hyperbolicSelect) return;
-    const on = !!(hyperbolicCheckbox && hyperbolicCheckbox.checked);
-    hyperbolicSelect.hidden = !on;
+    if (!hyperbolicBox) return;
+    const kind = geometryKind();
+    const on = kind !== null;
     if (hyperbolicRange) hyperbolicRange.hidden = !on;
-    if (hyperbolicBox) hyperbolicBox.hidden = !on;
+    hyperbolicBox.hidden = !on;
     if (hyperbolicCycle) hyperbolicCycle.hidden = !on;
+    // "follow cursor" recentres the Poincare disk; it has no meaning on the
+    // sphere, so hide it there (and while Euclidean).
+    if (followLabel) followLabel.hidden = kind !== "hyperbolic";
     if (on) {
-      hyperbolicSideLength = hyperbolicBox
-        ? (parseSideLength(hyperbolicBox.value) ?? sideLengthFor(hyperbolicSelect.value))
-        : sideLengthFor(hyperbolicSelect.value);
+      hyperbolicSideLength = parseSideLength(hyperbolicBox.value) ?? MANUAL_SIDE_LENGTH;
       syncGeometryControls();
     } else {
-      // Euclidean: the parameter is 1, but the hyperbolic controls keep
-      // their last value so re-checking the box restores it.
+      // Euclidean: the parameter is 1, but the controls keep their last value
+      // so re-checking a box restores it.
       hyperbolicSideLength = 1;
     }
     if (rerun) { refresh(); scrollCaretIntoView(); }
   }
 
-  // The menu picked a preset: write the exact {p,q} length into the box.
-  function onGeometryMenu() {
-    const len = sideLengthFor(hyperbolicSelect.value);
-    if (hyperbolicBox) hyperbolicBox.value = String(len);
-    resetCycleStatus();
-    updateGeometryGroup(true);
-  }
-
-  // The slider moved (visual aid): commit its value into the box. The
-  // value is hand-picked, so the menu reads "manual".
+  // The slider moved (visual aid): commit its value into the box.
   function onGeometrySlider() {
     if (hyperbolicBox) hyperbolicBox.value = hyperbolicRange.value;
-    if (hyperbolicSelect) hyperbolicSelect.value = "manual";
     resetCycleStatus();
     updateGeometryGroup(true);
   }
 
-  // The box changed: the value is exact and hand-picked, so the menu reads
-  // "manual" and the geometry follows the box. A box value that is not a
-  // valid positive length (junk, 0, negative) leaves the parameter on the
-  // menu preset; syncGeometryControls rewrites the box to that value on blur.
+  // The box changed: the value is exact and hand-picked. A box value that is
+  // not a valid positive length (junk, 0, negative) leaves the parameter at
+  // its previous value; syncGeometryControls rewrites the box on blur.
   function onGeometryBox() {
-    if (hyperbolicSelect) hyperbolicSelect.value = "manual";
+    resetCycleStatus();
+    updateGeometryGroup(true);
+  }
+
+  // The hyperbolic / spherical checkboxes are mutually exclusive: turning one
+  // on turns the other off.
+  function onGeometryToggle(which, on) {
+    if (on) {
+      if (which === "spherical" && hyperbolicCheckbox) hyperbolicCheckbox.checked = false;
+      if (which === "hyperbolic" && sphericalCheckbox) sphericalCheckbox.checked = false;
+    }
     resetCycleStatus();
     updateGeometryGroup(true);
   }
@@ -6400,72 +7188,72 @@ globalThis.TDAI = {
     label.appendChild(caption);
     host.appendChild(label);
 
+    // The spherical geometry toggle, beside the hyperbolic one. The two are
+    // mutually exclusive; checking either reveals the shared controls.
+    const sphereLabel = document.createElement("label");
+    sphereLabel.className = "tb-check";
+    const sphereBox = document.createElement("input");
+    sphereBox.type = "checkbox";
+    sphereBox.id = "spherical";
+    const sphereCaption = document.createElement("span");
+    sphereCaption.textContent = "spherical";
+    sphereLabel.appendChild(sphereBox);
+    sphereLabel.appendChild(sphereCaption);
+    host.appendChild(sphereLabel);
+
     // "follow cursor": recentre the disk on the caret polygon. Inert unless
     // the hyperbolic plane is on (the recentring is a disk automorphism).
-    const followLabel = document.createElement("label");
-    followLabel.className = "tb-check";
+    const fl = document.createElement("label");
+    fl.className = "tb-check";
     const followBox = document.createElement("input");
     followBox.type = "checkbox";
     followBox.id = "follow-cursor";
     const followCaption = document.createElement("span");
     followCaption.textContent = "follow cursor";
-    followLabel.appendChild(followBox);
-    followLabel.appendChild(followCaption);
-    host.appendChild(followLabel);
-
-    const sel = document.createElement("select");
-    sel.className = "geom-select";
-    sel.id = "hyperbolic-config";
-    sel.hidden = true;
-    for (const opt of HYPERBOLIC_OPTIONS) {
-      const o = document.createElement("option");
-      o.value = opt;
-      o.textContent = opt;
-      sel.appendChild(o);
-    }
-    // Default to the free-length "manual" preset.
-    sel.value = "manual";
-    host.appendChild(sel);
+    fl.appendChild(followBox);
+    fl.appendChild(followCaption);
+    host.appendChild(fl);
 
     // The visual slider: a coarse handle over the side-length range. Its
-    // thumb reflects the exact value; dragging commits a coarse value.
+    // thumb reflects the exact value; dragging commits a coarse value. Its
+    // range is re-set for the active geometry in syncGeometryControls.
     const range = document.createElement("input");
     range.type = "range";
     range.className = "geom-range";
-    range.id = "hyperbolic-side-slider";
+    range.id = "geom-side-slider";
     range.min = String(HYPERBOLIC_SIDE_MIN);
     range.max = String(HYPERBOLIC_SIDE_MAX);
     range.step = String(HYPERBOLIC_SIDE_STEP);
-    range.value = String(sideLengthFor(sel.value));
+    range.value = String(MANUAL_SIDE_LENGTH);
     range.hidden = true;
     host.appendChild(range);
 
     // The exact side-length box: the value the geometry consumes, at full
-    // precision. {p,q} presets land here unrounded.
+    // precision. A solved cycle lands here unrounded.
     const box2 = document.createElement("input");
     box2.type = "text";
     box2.className = "geom-value";
-    box2.id = "hyperbolic-side";
-    box2.value = String(sideLengthFor(sel.value));
+    box2.id = "geom-side";
+    box2.value = String(MANUAL_SIDE_LENGTH);
     box2.hidden = true;
     box2.spellcheck = false;
     host.appendChild(box2);
 
     // The cycle box: a comma-separated list of polygon side counts whose
-    // common hyperbolic side length is solved for and written into the value
-    // box above (e.g. "4,4,4,4,4"). An invalid cycle flags the box red and
-    // reports why; the value box is left untouched.
+    // common side length is solved for and written into the value box above
+    // (e.g. "4,4,4,4,4"). An invalid cycle flags the box red and reports why;
+    // the value box is left untouched.
     const cyc = document.createElement("input");
     cyc.type = "text";
     cyc.className = "geom-cycle";
-    cyc.id = "hyperbolic-cycle";
+    cyc.id = "geom-cycle";
     cyc.placeholder = "cycle, e.g. 4,4,4,4,4";
     cyc.hidden = true;
     cyc.spellcheck = false;
     host.appendChild(cyc);
 
-    box.addEventListener("change", () => { resetCycleStatus(); updateGeometryGroup(true); });
-    sel.addEventListener("change", () => onGeometryMenu());
+    box.addEventListener("change", () => onGeometryToggle("hyperbolic", box.checked));
+    sphereBox.addEventListener("change", () => onGeometryToggle("spherical", sphereBox.checked));
     range.addEventListener("input", () => onGeometrySlider());
     box2.addEventListener("input", () => onGeometryBox());
     // "follow cursor": recentre the disk on the caret polygon and redraw.
@@ -6477,6 +7265,7 @@ globalThis.TDAI = {
     // The checkbox reflects the live state (it defaults off).
     followBox.checked = followCursor;
     followCheckbox = followBox;
+    followLabel = fl;
     // On commit (blur / Enter), snap an invalid box (junk, 0, negative) back
     // to the effective length so the text never diverges from the parameter.
     box2.addEventListener("change", () => {
@@ -6493,7 +7282,7 @@ globalThis.TDAI = {
     });
 
     hyperbolicCheckbox = box;
-    hyperbolicSelect = sel;
+    sphericalCheckbox = sphereBox;
     hyperbolicRange = range;
     hyperbolicBox = box2;
     hyperbolicCycle = cyc;
@@ -6604,7 +7393,31 @@ globalThis.TDAI = {
   // the pointer. The listeners sit on the drag layer (the clickable area
   // over the canvas); localPoint still measures from the canvas, which
   // shares its box.
+  //
+  // On the sphere, a drag spins the globe instead of painting: the pointer
+  // down records the anchor, and each move applies an incremental trackball
+  // rotation (horizontal drag -> yaw about the view's y axis, vertical drag
+  // -> pitch about the view's x axis). A click that never moves still
+  // navigates the caret to the picked tile.
+  let rotate = null; // { x, y, pointerId, moved }
   dragLayer.addEventListener("pointermove", (ev) => {
+    if (rotate) {
+      const [sx, sy] = localPoint(ev);
+      const dx = sx - rotate.x;
+      const dy = sy - rotate.y;
+      rotate.x = sx;
+      rotate.y = sy;
+      if (dx || dy) rotate.moved = true;
+      // ~0.01 rad per pixel for a natural globe feel.
+      const k = 0.01;
+      // Left/right spins about the screen-vertical (world y) axis; up/down
+      // about the screen-horizontal (world x) axis. Applied in the view
+      // frame (before the existing rotation), so both compose naturally.
+      rotation = rotMul(rotAxis([0, 1, 0], dx * k), rotation);
+      rotation = rotMul(rotAxis([1, 0, 0], dy * k), rotation);
+      renderCanvas();
+      return;
+    }
     if (drag) {
       if (model.error) return;
       const [sx, sy] = localPoint(ev);
@@ -6626,6 +7439,11 @@ globalThis.TDAI = {
     }
     if (model.error) return;
     const [sx, sy] = localPoint(ev);
+    if (sphericalMode()) {
+      // The whole globe is draggable to rotate.
+      dragLayer.classList.toggle("grabbing", true);
+      return;
+    }
     // Hover feedback: grab a tile, or paint the first tile from the seed.
     const hit = hitTest(sx, sy);
     const seed = !hit && seedPoly();
@@ -6648,6 +7466,14 @@ globalThis.TDAI = {
     if (!isPrimaryPointer(ev)) return;
     const [sx, sy] = localPoint(ev);
     const hit = hitTest(sx, sy);
+    // On the sphere, a drag spins the globe; a click (no move) still jumps
+    // the caret to the picked tile. Paint-drag painting is not available on
+    // the sphere yet (the edge/side-count math is 2-D).
+    if (sphericalMode()) {
+      if (dragLayer.setPointerCapture) dragLayer.setPointerCapture(ev.pointerId);
+      rotate = { x: sx, y: sy, pointerId: ev.pointerId, moved: false, hit: hit };
+      return;
+    }
     if (!hit) {
       // Empty space: a drag paints the first tile from the seed line.
       if (!startSeedDrag(sx, sy, ev.pointerId)) { dragHover = false; return; }
@@ -6675,16 +7501,41 @@ globalThis.TDAI = {
   // A release that never reaches the drag layer (the pointer was captured,
   // or the browser cancelled it) must not leave a half-painted drag behind.
   window.addEventListener("pointerup", (ev) => {
+    if (rotate && (ev.pointerId === undefined || ev.pointerId === rotate.pointerId)) {
+      finishRotate();
+      return;
+    }
     if (!drag || (ev.pointerId !== undefined && ev.pointerId !== drag.pointerId)) return;
     finishDrag(ev);
   });
-  window.addEventListener("pointercancel", () => { drag = null; renderCanvas(); });
+  window.addEventListener("pointercancel", () => { drag = null; rotate = null; renderCanvas(); });
 
   // The release that ends a paint arrives on the drag layer (pointer capture
   // keeps it there even off the element); take it from there too.
-  dragLayer.addEventListener("pointerup", (ev) => finishDrag(ev));
-  dragLayer.addEventListener("pointercancel", () => { drag = null; renderCanvas(); });
-  dragLayer.addEventListener("pointerleave", () => { if (!drag) { dragHover = false; renderCanvas(); } });
+  dragLayer.addEventListener("pointerup", (ev) => {
+    if (rotate) { finishRotate(); return; }
+    finishDrag(ev);
+  });
+  dragLayer.addEventListener("pointercancel", () => { drag = null; rotate = null; renderCanvas(); });
+  dragLayer.addEventListener("pointerleave", () => { if (!drag && !rotate) { dragHover = false; renderCanvas(); } });
+
+  // End a globe rotation: a click that never moved jumps the caret to the
+  // picked tile (if any); an actual drag just leaves the new orientation.
+  function finishRotate() {
+    const r = rotate;
+    rotate = null;
+    if (!r) return;
+    if (!r.moved && r.hit) {
+      const token = r.hit.src;
+      if (token !== null && token !== undefined) {
+        moveCaretTo(token + 1);
+        refresh();
+        scrollCaretIntoView();
+        return;
+      }
+    }
+    renderCanvas();
+  }
 
   function finishDrag(ev) {
     if (!drag) return;
@@ -7126,11 +7977,11 @@ globalThis.TDAI = {
     get pending() { return pendingBranch; },
     get error() { return model.error; },
     get scale() { return view.scale; },
-    // Hyperbolic geometry control: the checkbox state, the chosen menu
-    // value and the resulting side length (1 while Euclidean). The active
-    // geometry and the seed line's disk half-length are exposed for tests.
+    // Curved-geometry controls: the checkbox states and the resulting side
+    // length (1 while Euclidean). The active geometry and the seed line's
+    // disk half-length are exposed for tests.
     get hyperbolic() { return !!(hyperbolicCheckbox && hyperbolicCheckbox.checked); },
-    get hyperbolicConfig() { return hyperbolicSelect ? hyperbolicSelect.value : null; },
+    get spherical() { return !!(sphericalCheckbox && sphericalCheckbox.checked); },
     get sideLength() { return hyperbolicSideLength; },
     // The slider's raw value (a string) and its range, for the DOM tests.
     get sideSlider() { return hyperbolicRange ? hyperbolicRange.value : null; },
@@ -7146,6 +7997,12 @@ globalThis.TDAI = {
     get sideCycleInvalid() { return !!(hyperbolicCycle && hyperbolicCycle.classList.contains("is-invalid")); },
     get geometryName() { return makeGeometry().name; },
     get seedHalfLength() { return seedHalfLength(); },
+    // The seed line's raw spec (its two endpoints a, b) for the active
+    // geometry, so a test can verify the seed is actually built as claimed.
+    get seedSpec() {
+      const cur = seedCurrent(makeGeometry());
+      return { a: { ...cur.spec.a }, b: { ...cur.spec.b }, n: cur.spec.n };
+    },
     // "follow cursor": the checkbox state, the active recenter centre (disk
     // coords, or null), and the affine view for the tests.
     get followCursor() { return followCursor; },
@@ -7166,12 +8023,17 @@ globalThis.TDAI = {
       renderCanvas();
       saveState();
     },
-    setHyperbolic: (on) => { if (hyperbolicCheckbox) { hyperbolicCheckbox.checked = !!on; updateGeometryGroup(true); } },
-    setHyperbolicConfig: (v) => {
-      if (!hyperbolicSelect) return;
-      hyperbolicSelect.value = v;
-      onGeometryMenu();
-    },
+    setHyperbolic: (on) => { if (hyperbolicCheckbox) { hyperbolicCheckbox.checked = !!on; onGeometryToggle("hyperbolic", !!on); } },
+    setSpherical: (on) => { if (sphericalCheckbox) { sphericalCheckbox.checked = !!on; onGeometryToggle("spherical", !!on); } },
+    // The globe orientation (identity by default) and its rotation, exposed
+    // for the DOM tests: a 3x3 row-major matrix.
+    get sphereRotation() { return rotation.slice(); },
+    setSphereRotation: (m) => { rotation = m.slice(); renderCanvas(); },
+    // Project a sphere point through the current rotation + orthographic map
+    // to world 2-D (before the affine view), for the tests.
+    projectSphere: (x, y, z) => projectSphere({ x, y, z }),
+    // The inverse: a world 2-D point back to a sphere point.
+    unprojectSphere: (x, y) => unprojectSphere(x, y),
     // Drive the slider the way a drag would and pick up the new geometry.
     setSideLength: (v) => {
       if (!hyperbolicRange) return;
@@ -7190,9 +8052,11 @@ globalThis.TDAI = {
       hyperbolicCycle.value = String(v);
       onGeometryCycle();
     },
-    sideLengthFor: (opt) => sideLengthFor(opt),
-    // The library cycle solver, exposed for the DOM tests.
-    cycleSideLength: (sides) => T.hyperbolicCycleSideLength(sides),
+    // The library cycle solver the page would run for the active geometry
+    // (spherical vs hyperbolic), exposed for the DOM tests.
+    cycleSideLength: (sides) => geometryKind() === "spherical"
+      ? T.sphericalCycleSideLength(sides)
+      : T.hyperbolicCycleSideLength(sides),
     // The current polygon at the caret (the live one a drag colours from).
     get current() { return model && model.current ? { n: model.current.n, colour: model.current.colour } : null; },
     // Every stored tile: side count, colour and centre (world coords).

@@ -79,9 +79,13 @@ class StubEl {
       fillOps: [] as any[],
       strokeOps: [] as any[],
       _stack: [] as any[],
-      setTransform: noop, beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop,
+      _path: [] as any[],
+      setTransform: noop, closePath: noop,
+      beginPath() { this._path = []; },
+      moveTo(x: number, y: number) { this._path.push(["M", x, y]); },
+      lineTo(x: number, y: number) { this._path.push(["L", x, y]); },
       fill() { this.fillOps.push({ fillStyle: this.fillStyle, globalAlpha: this.globalAlpha }); },
-      stroke() { this.strokeOps.push({ strokeStyle: this.strokeStyle, globalAlpha: this.globalAlpha, lineWidth: this.lineWidth }); },
+      stroke() { this.strokeOps.push({ strokeStyle: this.strokeStyle, globalAlpha: this.globalAlpha, lineWidth: this.lineWidth, path: this._path.slice() }); },
       fillRect: noop, clearRect: noop, arc: noop, clip: noop,
       save() {
         this._stack.push({ fillStyle: this.fillStyle, strokeStyle: this.strokeStyle,
@@ -1518,7 +1522,7 @@ describe("TilePaint page: expert panel (full language input)", () => {
   });
 });
 
-describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu", () => {
+describe("TilePaint page: hyperbolic checkbox reveals the side-length controls", () => {
   // The geometry control lives inside the expert panel, not the palette.
   function geometryHost(p: Page): StubEl {
     return p.expertGeometry;
@@ -1526,17 +1530,17 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
   function box(p: Page): StubEl {
     return walk(geometryHost(p)).find((e) => e.id === "hyperbolic")!;
   }
-  function menu(p: Page): StubEl {
-    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-config")!;
+  function sphereBox(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "spherical")!;
   }
   function slider(p: Page): StubEl {
-    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-side-slider")!;
+    return walk(geometryHost(p)).find((e) => e.id === "geom-side-slider")!;
   }
   function sideBox(p: Page): StubEl {
-    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-side")!;
+    return walk(geometryHost(p)).find((e) => e.id === "geom-side")!;
   }
   function cycleBox(p: Page): StubEl {
-    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic-cycle")!;
+    return walk(geometryHost(p)).find((e) => e.id === "geom-cycle")!;
   }
 
   it("sits in the expert panel, not the floating toolbar", () => {
@@ -1552,65 +1556,34 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     // Its caption reads "hyperbolic".
     const label = walk(host).find((e) => e.className.includes("tb-check"))!;
     assert.ok(walk(label).some((e) => e.textContent === "hyperbolic"), "the label reads hyperbolic");
-    // The menu starts hidden and is a <select>.
-    const m = menu(p);
-    assert.ok(m, "there is a dropdown menu");
-    assert.equal(m.hidden, true, "the menu is hidden while the box is unchecked");
+    // There is no dropdown menu: the value is set through the slider, the
+    // exact box and the cycle box.
+    assert.ok(!walk(host).some((e) => e.id === "hyperbolic-config"),
+      "no side-length dropdown menu");
   });
 
-  it("the menu offers manual and every listed {p,q} configuration", () => {
-    const p = mountPage();
-    const opts = menu(p).children.map((o) => o.value);
-    assert.deepEqual(opts, [
-      "manual", "{3,7}", "{3,8}", "{4,5}", "{4,6}", "{5,4}", "{5,5}",
-      "{5,6}", "{6,4}", "{7,3}", "{7,4}",
-    ]);
-  });
-
-  it("checking the box shows the menu and switching to Euclidean resets to 1", () => {
+  it("checking the box shows the controls and switching to Euclidean resets to 1", () => {
     const p = mountPage();
     const g = globalThis as any;
     assert.equal(g.TilePaint.hyperbolic, false);
     assert.equal(g.TilePaint.sideLength, 1, "Euclidean side length is 1");
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    assert.equal(menu(p).hidden, false, "the menu appears when checked");
+    assert.equal(slider(p).hidden, false, "the slider appears when checked");
     assert.equal(g.TilePaint.hyperbolic, true);
     // Unchecking hides it again and the length returns to the Euclidean 1.
     box(p).checked = false;
     box(p).dispatchEvent({ type: "change" });
-    assert.equal(menu(p).hidden, true);
+    assert.equal(slider(p).hidden, true);
     assert.equal(g.TilePaint.sideLength, 1);
   });
 
-  it("manual starts the side length at 0.25", () => {
+  it("starts the side length at 0.25 when first revealed", () => {
     const p = mountPage();
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    menu(p).value = "manual";
-    menu(p).dispatchEvent({ type: "change" });
     assert.equal(g.TilePaint.sideLength, 0.25);
-  });
-
-  it("a {p,q} choice computes 2 * acosh(cos(pi/p) / sin(pi/q))", () => {
-    const p = mountPage();
-    const g = globalThis as any;
-    box(p).checked = true;
-    box(p).dispatchEvent({ type: "change" });
-    const cases: Array<[string, number, number]> = [
-      ["{3,7}", 3, 7], ["{3,8}", 3, 8], ["{4,5}", 4, 5], ["{4,6}", 4, 6],
-      ["{5,4}", 5, 4], ["{5,5}", 5, 5], ["{5,6}", 5, 6], ["{6,4}", 6, 4],
-      ["{7,3}", 7, 3], ["{7,4}", 7, 4],
-    ];
-    for (const [opt, q1, q2] of cases) {
-      menu(p).value = opt;
-      menu(p).dispatchEvent({ type: "change" });
-      const expected = 2 * Math.acosh(Math.cos(Math.PI / q1) / Math.sin(Math.PI / q2));
-      assert.equal(g.TilePaint.sideLength, expected, opt + " side length");
-      // Every listed configuration lies inside the documented (0, 5) range.
-      assert.ok(expected > 0 && expected < 5, opt + " is between 0 and 5: " + expected);
-    }
   });
 
   it("checking the box switches the geometry from Euclidean to hyperbolic", () => {
@@ -1623,11 +1596,11 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     assert.equal(g.TilePaint.geometryName, "hyperbolic", "the geometry switches");
     // The seed line spans the chosen side length hyperbolically, so its
     // endpoints sit at disk coordinates +/- tanh(sideLength / 4).
-    menu(p).value = "{4,5}";
-    menu(p).dispatchEvent({ type: "change" });
     const side = 2 * Math.acosh(Math.cos(Math.PI / 4) / Math.sin(Math.PI / 5));
+    sideBox(p).value = String(side);
+    sideBox(p).dispatchEvent({ type: "input" });
     assert.ok(Math.abs(g.TilePaint.seedHalfLength - Math.tanh(side / 4)) < 1e-12,
-      "the seed reflects the {p,q} side length");
+      "the seed reflects the side length");
     // Unchecking returns to Euclidean with the half-unit seed.
     box(p).checked = false;
     box(p).dispatchEvent({ type: "change" });
@@ -1640,8 +1613,8 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    menu(p).value = "{5,4}";
-    menu(p).dispatchEvent({ type: "change" });
+    sideBox(p).value = "1.1";
+    sideBox(p).dispatchEvent({ type: "input" });
     p.key("5");
     assert.equal(p.error(), null, "the script runs: " + (g.TilePaint.error && g.TilePaint.error.message));
     const tiles = p.tiles();
@@ -1670,21 +1643,21 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     assert.ok(r.max >= 2.13, "max reaches past the longest {p,q}: " + r.max);
   });
 
-  it("picking a {p,q} keeps the exact length, unrounded, in box and value", () => {
+  it("an exact length typed into the box is kept, unrounded, in box and value", () => {
     const p = mountPage();
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    for (const [opt, q1, q2] of [["{3,7}", 3, 7], ["{4,5}", 4, 5], ["{5,6}", 5, 6]] as Array<[string, number, number]>) {
-      menu(p).value = opt;
-      menu(p).dispatchEvent({ type: "change" });
+    for (const [q1, q2] of [[3, 7], [4, 5], [5, 6]] as Array<[number, number]>) {
       const expected = 2 * Math.acosh(Math.cos(Math.PI / q1) / Math.sin(Math.PI / q2));
+      sideBox(p).value = String(expected);
+      sideBox(p).dispatchEvent({ type: "input" });
       // The exact (irrational) length survives to full double precision.
-      assert.equal(g.TilePaint.sideLength, expected, opt + " exact length");
-      assert.equal(Number(sideBox(p).value), expected, opt + " exact box value");
+      assert.equal(g.TilePaint.sideLength, expected, "exact length");
+      assert.equal(Number(sideBox(p).value), expected, "exact box value");
       // A {5,6} length needs more than the slider's 0.001 resolution to
       // stay exact — the box carries it regardless of the slider step.
-      assert.equal(sideBox(p).value, String(expected), opt + " box text is exact");
+      assert.equal(sideBox(p).value, String(expected), "box text is exact");
     }
   });
 
@@ -1693,15 +1666,12 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    menu(p).value = "{4,5}";
-    menu(p).dispatchEvent({ type: "change" });
     // Drag the slider to a hand-picked length: it writes into the box and
-    // the geometry follows, with the menu reading "manual".
+    // the geometry follows.
     slider(p).value = "1.234";
     slider(p).dispatchEvent({ type: "input" });
     assert.equal(g.TilePaint.sideLength, 1.234, "the length follows the slider");
     assert.equal(sideBox(p).value, "1.234", "the slider writes the box");
-    assert.equal(menu(p).value, "manual", "a hand-picked length reads manual");
     assert.ok(Math.abs(g.TilePaint.seedHalfLength - Math.tanh(1.234 / 4)) < 1e-12,
       "the seed follows the value");
     assert.equal(g.TilePaint.geometryName, "hyperbolic");
@@ -1717,18 +1687,17 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     sideBox(p).value = String(exact);
     sideBox(p).dispatchEvent({ type: "input" });
     assert.equal(g.TilePaint.sideLength, exact, "the parameter is the exact value");
-    assert.equal(menu(p).value, "manual", "a typed value reads manual");
     assert.ok(Math.abs(g.TilePaint.seedHalfLength - Math.tanh(exact / 4)) < 1e-15,
       "the seed uses the exact value");
   });
 
-  it("picking a {p,q} also positions the slider thumb near its length", () => {
+  it("an exact box value positions the slider thumb near its length", () => {
     const p = mountPage();
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    menu(p).value = "{3,8}";
-    menu(p).dispatchEvent({ type: "change" });
     const expected = 2 * Math.acosh(Math.cos(Math.PI / 3) / Math.sin(Math.PI / 8));
+    sideBox(p).value = String(expected);
+    sideBox(p).dispatchEvent({ type: "input" });
     // The slider reflects the length only within its step (visual aid).
     assert.ok(Math.abs(Number(slider(p).value) - expected) <= 0.001,
       "the slider thumb tracks the length");
@@ -1736,12 +1705,11 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     assert.equal((globalThis as any).TilePaint.sideLength, expected);
   });
 
-  it("manual starts both the slider and the box at 0.25 when first revealed", () => {
+  it("starts both the slider and the box at 0.25 when first revealed", () => {
     const p = mountPage();
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    assert.equal(menu(p).value, "manual", "the menu starts on manual");
     assert.ok(Math.abs(Number(slider(p).value) - 0.25) < 1e-12, "the slider starts at 0.25");
     assert.equal(sideBox(p).value, "0.25", "the box starts at 0.25");
     assert.equal(g.TilePaint.sideLength, 0.25);
@@ -1770,7 +1738,6 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
       "the side length is solved: " + g.TilePaint.sideLength);
     // The exact length is written to the value box (full precision).
     assert.equal(Number(sideBox(p).value), g.TilePaint.sideLength);
-    assert.equal(menu(p).value, "manual", "a cycle length reads manual");
     assert.equal(g.TilePaint.sideCycleInvalid, false, "the box is not flagged invalid");
   });
 
@@ -1794,8 +1761,8 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    menu(p).value = "{4,5}";
-    menu(p).dispatchEvent({ type: "change" });
+    sideBox(p).value = "1.1";
+    sideBox(p).dispatchEvent({ type: "input" });
     const before = g.TilePaint.sideLength;
     cycleBox(p).value = "4,4,4,4"; // Euclidean: angles already sum to 2*pi
     cycleBox(p).dispatchEvent({ type: "change" });
@@ -1810,8 +1777,8 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    menu(p).value = "{4,5}";
-    menu(p).dispatchEvent({ type: "change" });
+    sideBox(p).value = "1.1";
+    sideBox(p).dispatchEvent({ type: "input" });
     const before = g.TilePaint.sideLength;
     cycleBox(p).value = "";
     cycleBox(p).dispatchEvent({ type: "change" });
@@ -1828,11 +1795,11 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     cycleBox(p).dispatchEvent({ type: "change" });
     assert.equal(g.TilePaint.sideCycleInvalid, true, "flagged invalid after the rejection");
     assert.equal(p.expertError.hidden, false, "the reason is shown");
-    // Picking a preset abandons the cycle: the flag and reason go away.
-    menu(p).value = "{4,5}";
-    menu(p).dispatchEvent({ type: "change" });
-    assert.equal(g.TilePaint.sideCycleInvalid, false, "the flag clears on the menu");
-    assert.equal(p.expertError.hidden, true, "the reason clears on the menu");
+    // Moving the slider abandons the cycle: the flag and reason go away.
+    slider(p).value = "1.1";
+    slider(p).dispatchEvent({ type: "input" });
+    assert.equal(g.TilePaint.sideCycleInvalid, false, "the flag clears on the slider");
+    assert.equal(p.expertError.hidden, true, "the reason clears on the slider");
     // ... and typing a value in the box abandons it too.
     cycleBox(p).value = "4,4,4,4";
     cycleBox(p).dispatchEvent({ type: "change" });
@@ -1848,8 +1815,8 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     const g = globalThis as any;
     box(p).checked = true;
     box(p).dispatchEvent({ type: "change" });
-    menu(p).value = "{4,5}";
-    menu(p).dispatchEvent({ type: "change" });
+    sideBox(p).value = "1.1";
+    sideBox(p).dispatchEvent({ type: "input" });
     // The box is focused (a real browser condition): typing does not get
     // overwritten mid-edit by syncGeometryControls.
     p.focus(sideBox(p));
@@ -1892,6 +1859,318 @@ describe("TilePaint page: hyperbolic checkbox reveals the {p,q} side-length menu
     assert.equal(g.TilePaint.sideLength, expected, "the length survives the toggle");
     assert.equal(sideBox(p).value, String(expected), "the box still holds it");
   });
+
+  it("the hyperbolic and spherical checkboxes are mutually exclusive", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.hyperbolic, true);
+    assert.equal(g.TilePaint.spherical, false);
+    // Checking spherical clears hyperbolic...
+    sphereBox(p).checked = true;
+    sphereBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.spherical, true);
+    assert.equal(g.TilePaint.hyperbolic, false, "hyperbolic is cleared");
+    assert.equal(box(p).checked, false, "the hyperbolic box itself is unchecked");
+    // ...and checking hyperbolic back clears spherical.
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.hyperbolic, true);
+    assert.equal(g.TilePaint.spherical, false);
+    assert.equal(sphereBox(p).checked, false);
+  });
+
+  it("'follow cursor' is hidden in spherical mode and shown in hyperbolic", () => {
+    const p = mountPage();
+    // The label wrapping the follow-cursor control is what gets hidden.
+    const followLabel = () =>
+      walk(p.expertGeometry).find(
+        (e) => e.className.includes("tb-check") && walk(e).some((x) => x.id === "follow-cursor"),
+      )!;
+    assert.equal(followLabel().hidden, true, "hidden while Euclidean");
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(followLabel().hidden, false, "shown while hyperbolic");
+    sphereBox(p).checked = true;
+    sphereBox(p).dispatchEvent({ type: "change" });
+    assert.equal(followLabel().hidden, true, "hidden while spherical");
+  });
+
+  it("the spherical slider covers the (0, pi] great-circle range", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    sphereBox(p).checked = true;
+    sphereBox(p).dispatchEvent({ type: "change" });
+    const r = g.TilePaint.sideSliderRange;
+    assert.ok(Math.abs(r.max - Math.PI) < 1e-12, "the max is pi");
+    assert.ok(r.min > 0 && r.min < 0.2, "the min is small and positive");
+    // Switching back to hyperbolic restores its range.
+    sphereBox(p).checked = false;
+    sphereBox(p).dispatchEvent({ type: "change" });
+    box(p).checked = true;
+    box(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideSliderRange.max, 2.5, "hyperbolic max is restored");
+  });
+});
+
+describe("TilePaint page: spherical checkbox reveals the globe controls", () => {
+  function geometryHost(p: Page): StubEl {
+    return p.expertGeometry;
+  }
+  function hyperBox(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "hyperbolic")!;
+  }
+  function sphereBox(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "spherical")!;
+  }
+  function sideBox(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "geom-side")!;
+  }
+  function cycleBox(p: Page): StubEl {
+    return walk(geometryHost(p)).find((e) => e.id === "geom-cycle")!;
+  }
+  /** Enable spherical mode via the checkbox, as a user would. */
+  function sphere(p: Page) {
+    sphereBox(p).checked = true;
+    sphereBox(p).dispatchEvent({ type: "change" });
+    return globalThis as any;
+  }
+
+  it("switches the geometry from Euclidean to spherical", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    assert.equal(g.TilePaint.geometryName, "euclidean", "Euclidean by default");
+    sphere(p);
+    assert.equal(g.TilePaint.geometryName, "spherical", "the geometry switches");
+    assert.equal(g.TilePaint.spherical, true);
+    // Unchecking returns to Euclidean.
+    sphereBox(p).checked = false;
+    sphereBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.geometryName, "euclidean");
+  });
+
+  it("the seed line is a pair of equator points one side length apart", () => {
+    const p = mountPage();
+    const g = sphere(p);
+    const s = 0.8;
+    sideBox(p).value = String(s);
+    sideBox(p).dispatchEvent({ type: "input" });
+    assert.equal(g.TilePaint.sideLength, s);
+    // The page's OWN seed polygon: endpoints at longitude +/- s/2 on the
+    // equator (z = 0), so their spherical distance is exactly s.
+    const spec = g.TilePaint.seedSpec;
+    assert.equal(spec.n, 2, "the seed is a 2-gon (a line)");
+    for (const end of [spec.a, spec.b]) {
+      assert.ok(Math.abs(end.z) < 1e-12, "on the equator (z = 0)");
+      assert.ok(Math.abs(Math.hypot(end.x, end.y) - 1) < 1e-12, "on the unit sphere");
+    }
+    assert.ok(Math.abs(spec.a.x - Math.cos(s / 2)) < 1e-12, "a at longitude +s/2");
+    assert.ok(Math.abs(spec.a.y - Math.sin(s / 2)) < 1e-12);
+    assert.ok(Math.abs(spec.b.x - Math.cos(s / 2)) < 1e-12, "b at longitude -s/2");
+    assert.ok(Math.abs(spec.b.y + Math.sin(s / 2)) < 1e-12);
+    // The two endpoints are one spherical side length apart.
+    const dot = spec.a.x * spec.b.x + spec.a.y * spec.b.y + spec.a.z * spec.b.z;
+    assert.ok(Math.abs(Math.acos(dot) - s) < 1e-9, "one side length apart");
+  });
+
+  it("a cycle solves the spherical side length and switches the plane on", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    // Enter the cycle while in spherical mode so the spherical solver runs.
+    sphere(p);
+    // Five triangles meet at a vertex on the icosahedron.
+    cycleBox(p).value = "3,3,3,3,3";
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.spherical, true, "still on the sphere");
+    assert.equal(g.TilePaint.hyperbolic, false);
+    const expected = 1.1071487177940904; // the icosahedron edge on the unit sphere
+    assert.ok(Math.abs(g.TilePaint.sideLength - expected) < 1e-6, "the icosahedral length");
+    assert.ok(Math.abs(Number(sideBox(p).value) - expected) < 1e-6, "the exact length lands in the box");
+    assert.equal(g.TilePaint.sideCycleInvalid, false);
+  });
+
+  it("a cycle solves in spherical mode after a detour through Euclidean", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    // Turn the sphere on, off (back to Euclidean) and on again, then solve.
+    sphere(p);
+    sphereBox(p).checked = false;
+    sphereBox(p).dispatchEvent({ type: "change" }); // back to Euclidean
+    sphere(p);
+    cycleBox(p).value = "4,4,4";
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.spherical, true, "the sphere stays enabled");
+    const expected = Math.acos(1 / 3); // the cube edge on the unit sphere
+    assert.ok(Math.abs(g.TilePaint.sideLength - expected) < 1e-6, "the cubic length");
+  });
+
+  it("rejects a cycle the sphere cannot close and reports why", () => {
+    const p = mountPage();
+    const g = sphere(p);
+    cycleBox(p).value = "4,4,4,4"; // Euclidean: already tiles at s -> 0
+    cycleBox(p).dispatchEvent({ type: "change" });
+    assert.equal(g.TilePaint.sideCycleInvalid, true, "the box is flagged invalid");
+    assert.equal(p.expertError.hidden, false, "a reason is shown");
+    assert.match(p.expertError.textContent, /Euclidean/);
+  });
+
+  it("renders the globe outline (the sphere's silhouette in the disk)", () => {
+    const p = mountPage();
+    sphere(p);
+    p.key("5");
+    const g = globalThis as any;
+    assert.ok(p.scale() > 0, "there is a view");
+    assert.ok(g.TilePaint.spherical, "still spherical");
+    // The silhouette circle is a stroke at "rgba(0,0,0,0.35)" (the only stroke
+    // op using that colour: tiles use 0.3/0.55, the plane grid uses 0.09).
+    const ctx = p.canvas.ctx;
+    assert.ok(ctx, "the canvas has been drawn to");
+    const outline = ctx.strokeOps.filter((o: any) => o.strokeStyle === "rgba(0,0,0,0.35)");
+    assert.ok(outline.length >= 1, "the globe outline circle is stroked");
+    assert.equal(outline[0].lineWidth, 2, "at the globe's outline weight");
+  });
+
+  it("the globe grid is rotated exactly once, in step with the tiles", () => {
+    const p = mountPage();
+    const g = sphere(p);
+    p.key("5");
+    // A non-identity trackball rotation so a double rotation would show up.
+    g.TilePaint.setSphereRotation([0.8, 0, 0.6, 0, 1, 0, -0.6, 0, 0.8]);
+    g.TilePaint.refresh();
+    const ctx = p.canvas.ctx;
+    const view = g.TilePaint.view;
+    assert.ok(ctx && view, "the canvas was drawn");
+    // The faint grid strokes are "rgba(0,0,0,0.08)" at lineWidth 1: the five
+    // rings (k=1..5) then the six meridians (k=0..5), in draw order.
+    const grid = ctx.strokeOps.filter(
+      (o: any) => o.strokeStyle === "rgba(0,0,0,0.08)" && o.lineWidth === 1,
+    );
+    assert.ok(grid.length >= 11 && grid.length % 11 === 0,
+      "the faint grid is five rings plus six meridians per frame");
+    // The canvas accrues ops across frames, so read the most recent frame.
+    const frame = grid.slice(-11);
+    // Expected screen point for a model point projected exactly once (the same
+    // path the tiles take through toScreen/projectSphere).
+    const expectScreen = (mx: number, my: number, mz: number) => {
+      const q = g.TilePaint.projectSphere(mx, my, mz);
+      return [view.ox + q.x * view.scale, view.oy - q.y * view.scale];
+    };
+
+    // The k = 0 meridian's first sample is the model point (1, 0, 0).
+    const meridian = frame[5];
+    assert.ok(meridian.path.length >= 2, "the meridian has a path");
+    assert.equal(meridian.path[0][0], "M", "the first sample starts the path");
+    const [mx, my] = expectScreen(1, 0, 0);
+    assert.ok(Math.abs(meridian.path[0][1] - mx) < 1e-9 &&
+              Math.abs(meridian.path[0][2] - my) < 1e-9,
+      "the meridian sample lands where the tiles' projection puts it");
+
+    // The k = 1 ring's sample at j = 12 (phi = pi/2): model point
+    // (cos(phi), sin(phi)cos(ang), sin(phi)sin(ang)) with ang = pi/6. Its
+    // first sample coincides with the meridian's, so use a later sample to
+    // prove the RING loop also rotates exactly once.
+    const ring = frame[0];
+    assert.ok(ring.path.length > 12, "the ring has its samples");
+    const phi = Math.PI / 2;
+    const ang = Math.PI / 6;
+    const [rx, ry] = expectScreen(
+      Math.cos(phi),
+      Math.sin(phi) * Math.cos(ang),
+      Math.sin(phi) * Math.sin(ang),
+    );
+    const sample = ring.path[12];
+    assert.equal(sample[0], "L", "a later ring sample is a line vertex");
+    assert.ok(Math.abs(sample[1] - rx) < 1e-9 && Math.abs(sample[2] - ry) < 1e-9,
+      "a ring sample also lands where the tiles' projection puts it");
+  });
+
+  it("the translucent fill and stronger stroke apply only on the sphere", () => {
+    // A stored tile's near face: spherical fills at FRONT_FACE_ALPHA and
+    // strokes "rgba(0,0,0,0.55)"; Euclidean fills opaque, "rgba(0,0,0,0.3)".
+    // Tile fills are the ones painted with a tile colour ("rgb(...)"), so
+    // ignore unrelated fills (gallery/seed/preview overlays).
+    const tileFills = (p: Page) => {
+      const ctx = p.canvas.ctx;
+      if (!ctx) return [] as any[];
+      return ctx.fillOps.filter((o: any) => /^rgb\(/.test(o.fillStyle ?? ""));
+    };
+    const tileStrokes = (p: Page) => {
+      const ctx = p.canvas.ctx;
+      if (!ctx) return [] as any[];
+      return ctx.strokeOps.filter(
+        (o: any) => o.strokeStyle === "rgba(0,0,0,0.3)" || o.strokeStyle === "rgba(0,0,0,0.55)",
+      );
+    };
+
+    // Euclidean (default): tiles are filled opaque (a fill at no alpha
+    // override) and NEVER at the sphere's 0.45; the stroke is the softer
+    // "rgba(0,0,0,0.3)". (The caret highlight also fills rgb(...) but at 0.35,
+    // so it does not satisfy the opaque check and is ignored by the 0.45 one.)
+    const pe = mountPage();
+    pe.key("5");
+    assert.ok(tileFills(pe).some((o: any) => o.globalAlpha === undefined || o.globalAlpha === 1),
+      "a Euclidean tile is filled opaque (no globalAlpha override)");
+    assert.ok(!tileFills(pe).some((o: any) => Math.abs(o.globalAlpha - 0.45) < 1e-9),
+      "Euclidean fills are never at the sphere's FRONT_FACE_ALPHA");
+    assert.ok(tileStrokes(pe).some((o: any) => o.strokeStyle === "rgba(0,0,0,0.3)"),
+      "Euclidean tiles use the softer stroke");
+    assert.ok(!tileStrokes(pe).some((o: any) => o.strokeStyle === "rgba(0,0,0,0.55)"),
+      "Euclidean tiles never use the sphere's stronger stroke");
+
+    // Spherical: the near-face tile fill is translucent and the stroke stronger.
+    const ps = mountPage();
+    sphere(ps);
+    ps.key("5");
+    assert.ok(tileFills(ps).some((o: any) => Math.abs(o.globalAlpha - 0.45) < 1e-9),
+      "a spherical near-face fill uses FRONT_FACE_ALPHA = 0.45");
+    assert.ok(tileStrokes(ps).some((o: any) => o.strokeStyle === "rgba(0,0,0,0.55)"),
+      "spherical tiles use the stronger stroke");
+  });
+
+  it("projects the sphere orthographically and round-trips a point", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    sphere(p);
+    // With the identity rotation, the +z pole projects to the disk centre.
+    const c = g.TilePaint.projectSphere(0, 0, 1);
+    assert.ok(Math.abs(c.x) < 1e-12 && Math.abs(c.y) < 1e-12, "the pole is centred");
+    // The equator point (1,0,0) projects to the disk edge (1,0).
+    const e = g.TilePaint.projectSphere(1, 0, 0);
+    assert.ok(Math.abs(e.x - 1) < 1e-12 && Math.abs(e.y) < 1e-12, "the equator point");
+    // Round trip: a world 2-D point unprojects onto the visible hemisphere and
+    // projects straight back.
+    const w = g.TilePaint.unprojectSphere(0.3, -0.4);
+    assert.ok(Math.abs(Math.hypot(w.x, w.y, w.z) - 1) < 1e-9, "unprojection stays on the sphere");
+    const back = g.TilePaint.projectSphere(w.x, w.y, w.z);
+    assert.ok(Math.abs(back.x - 0.3) < 1e-9 && Math.abs(back.y + 0.4) < 1e-9,
+      "projection inverts unprojection on the visible hemisphere");
+  });
+
+  it("a drag rotates the globe; a click that never moves does not", () => {
+    const p = mountPage();
+    const g = globalThis as any;
+    sphere(p);
+    p.key("5"); // a pentagon tile
+    const before = g.TilePaint.sphereRotation.slice();
+    // A click with no movement leaves the orientation unchanged.
+    p.pointer("pointerdown", 150, 150);
+    p.pointer("pointerup", 150, 150);
+    assert.deepEqual(g.TilePaint.sphereRotation, before, "a click does not rotate");
+    // A drag applies a trackball rotation.
+    p.pointer("pointerdown", 150, 150);
+    p.pointer("pointermove", 180, 150);
+    p.pointer("pointerup", 180, 150);
+    const after = g.TilePaint.sphereRotation;
+    assert.notDeepEqual(after, before, "a drag rotates the globe");
+    // The rotation is orthonormal (a proper rotation matrix).
+    const m = after;
+    const det =
+      m[0] * (m[4] * m[8] - m[5] * m[7]) -
+      m[1] * (m[3] * m[8] - m[5] * m[6]) +
+      m[2] * (m[3] * m[7] - m[4] * m[6]);
+    assert.ok(Math.abs(det - 1) < 1e-9, "the rotation is proper (det = 1)");
+  });
 });
 
 describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygon", () => {
@@ -1909,6 +2188,12 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
   }
   function setFollow(p: Page, on: boolean) {
     (globalThis as any).TilePaint.setFollowCursor(on);
+  }
+  // Set a sensible side length for a pentagon tile by typing into the exact
+  // side-length box (the {4,5} triangle-group edge length).
+  function setSide(p: Page) {
+    const g = globalThis as any;
+    g.TilePaint.setSideBox(String(2 * Math.acosh(Math.cos(Math.PI / 4) / Math.sin(Math.PI / 5))));
   }
 
   it("the checkbox sits in the expert panel next to 'hyperbolic'", () => {
@@ -1953,7 +2238,7 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
     const p = mountPage();
     const g = hyper(p);
     // Side length {4,5} so a pentagon is a sensible tile.
-    g.TilePaint.setHyperbolicConfig("{4,5}");
+    setSide(p);
     p.key("5"); // grow a pentagon from the seed
     assert.equal(p.error(), null, "the pentagon draws");
     const centre = g.TilePaint.caretCentre;
@@ -1969,7 +2254,7 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
   it("toWorld is the exact inverse of toScreen while following", () => {
     const p = mountPage();
     const g = hyper(p);
-    g.TilePaint.setHyperbolicConfig("{4,5}");
+    setSide(p);
     p.key("5");
     setFollow(p, true);
     for (const [x, y] of [[0.1, 0.0], [0.0, 0.2], [-0.3, 0.15], [0.35, -0.25]]) {
@@ -1983,7 +2268,7 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
   it("is an isometry: hyperbolic distance is preserved by the recentre", () => {
     const p = mountPage();
     const g = hyper(p);
-    g.TilePaint.setHyperbolicConfig("{4,5}");
+    setSide(p);
     p.key("5");
     const centre = g.TilePaint.caretCentre;
     const geom = new (globalThis as any).TDAI.HyperbolicGeometry();
@@ -2024,7 +2309,7 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
   it("the disk boundary stays a circle of radius view.scale about the centre", () => {
     const p = mountPage();
     const g = hyper(p);
-    g.TilePaint.setHyperbolicConfig("{4,5}");
+    setSide(p);
     p.key("5");
     // The recentre is non-trivial: an off-boundary point moves under the map.
     const offBefore = g.TilePaint.followMap(0.2, 0.1);
@@ -2049,7 +2334,7 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
   it("the view follows the caret: a new current polygon becomes the centre", () => {
     const p = mountPage();
     const g = hyper(p);
-    g.TilePaint.setHyperbolicConfig("{4,5}");
+    setSide(p);
     p.key("5");
     setFollow(p, true);
     const v = g.TilePaint.view;
@@ -2069,7 +2354,7 @@ describe("TilePaint page: 'follow cursor' recentres the disk on the caret polygo
   it("painting still works while following (no regression)", () => {
     const p = mountPage();
     const g = hyper(p);
-    g.TilePaint.setHyperbolicConfig("{4,5}");
+    setSide(p);
     p.key("5");
     setFollow(p, true);
     const before = p.tiles().length;
@@ -2675,7 +2960,7 @@ describe("TilePaint: localStorage persistence", () => {
     p.expertScript.dispatchEvent({ type: "input" });
     p.expertToggle.dispatchEvent({ type: "click" });
     p.key("ArrowLeft");
-    g.TilePaint.setHyperbolicConfig("{5,4}");
+    g.TilePaint.setSideBox("1.234");
     g.TilePaint.setHyperbolic(true);
     g.TilePaint.setFollowCursor(true);
     const speed = (globalThis.document.getElementById("anim-speed") as any)!;
@@ -2693,7 +2978,7 @@ describe("TilePaint: localStorage persistence", () => {
     assert.equal(q.expertScript.value, "4o5b", "expert input restored");
     assert.ok(q.expertPanel.classList.contains("is-open"), "expert panel stays open");
     assert.equal(g.TilePaint.hyperbolic, true);
-    assert.equal(g.TilePaint.hyperbolicConfig, "{5,4}");
+    assert.equal(g.TilePaint.sideBox, "1.234");
     assert.equal(g.TilePaint.followCursor, true);
     assert.equal(g.TilePaint.animStepMs, 1, "speed slider restored");
   });

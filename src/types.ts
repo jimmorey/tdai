@@ -13,6 +13,17 @@ export interface Vec2 {
   y: number;
 }
 
+/**
+ * A 3D point / vector. For the spherical geometry these are unit vectors
+ * on S^2 (|p| = 1); the geometry's model coordinates are the sphere
+ * embedded in R^3.
+ */
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
 /** Axis-aligned bounding box. */
 export interface BBox {
   minX: number;
